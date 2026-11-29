@@ -23,6 +23,7 @@ docs/*
 !docs/codex.md
 !docs/wasm.md
 !docs/ac2026.md
+!docs/loc_growth.svg
 /d2qbe
 d2qbe.so
 d2qbe.dylib

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400">
+<rect width="100%" height="100%" rx="8" fill="#ffffff"/>
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #24292f; }
+.title { font-size: 15px; font-weight: 600; }
+.axis { font-size: 11px; fill: #57606a; }
+.annot { font-size: 10.5px; fill: #57606a; }
+.legend { font-size: 11.5px; }
+</style>
+<text x="72" y="28" class="title">d2qbe コンパイラ本体のコード行数推移（2026年1月〜11月）</text>
+<line x1="72" y1="338.0" x2="730" y2="338.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="342.0" text-anchor="end" class="axis">0</text>
+<line x1="72" y1="289.7" x2="730" y2="289.7" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="293.7" text-anchor="end" class="axis">2,000</text>
+<line x1="72" y1="241.3" x2="730" y2="241.3" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="245.3" text-anchor="end" class="axis">4,000</text>
+<line x1="72" y1="193.0" x2="730" y2="193.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="197.0" text-anchor="end" class="axis">6,000</text>
+<line x1="72" y1="144.7" x2="730" y2="144.7" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="148.7" text-anchor="end" class="axis">8,000</text>
+<line x1="72" y1="96.3" x2="730" y2="96.3" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="100.3" text-anchor="end" class="axis">10,000</text>
+<line x1="72" y1="48.0" x2="730" y2="48.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="64" y="52.0" text-anchor="end" class="axis">12,000</text>
+<line x1="97.1" y1="48" x2="97.1" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="97.1" y="356" text-anchor="middle" class="axis">2月</text>
+<line x1="155.6" y1="48" x2="155.6" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="155.6" y="356" text-anchor="middle" class="axis">3月</text>
+<line x1="220.3" y1="48" x2="220.3" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="220.3" y="356" text-anchor="middle" class="axis">4月</text>
+<line x1="283.0" y1="48" x2="283.0" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="283.0" y="356" text-anchor="middle" class="axis">5月</text>
+<line x1="347.7" y1="48" x2="347.7" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="347.7" y="356" text-anchor="middle" class="axis">6月</text>
+<line x1="410.4" y1="48" x2="410.4" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="410.4" y="356" text-anchor="middle" class="axis">7月</text>
+<line x1="475.2" y1="48" x2="475.2" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="475.2" y="356" text-anchor="middle" class="axis">8月</text>
+<line x1="539.9" y1="48" x2="539.9" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="539.9" y="356" text-anchor="middle" class="axis">9月</text>
+<line x1="602.6" y1="48" x2="602.6" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="602.6" y="356" text-anchor="middle" class="axis">10月</text>
+<line x1="667.3" y1="48" x2="667.3" y2="338" stroke="#f3f4f6" stroke-width="1"/>
+<text x="667.3" y="356" text-anchor="middle" class="axis">11月</text>
+<line x1="72" y1="48" x2="72" y2="338" stroke="#8c959f" stroke-width="1.2"/>
+<line x1="72" y1="338" x2="730" y2="338" stroke="#8c959f" stroke-width="1.2"/>
+<line x1="126.3" y1="48" x2="126.3" y2="338" stroke="#d0d7de" stroke-dasharray="4,3" stroke-width="1"/>
+<line x1="387.4" y1="48" x2="387.4" y2="338" stroke="#d0d7de" stroke-dasharray="4,3" stroke-width="1"/>
+<line x1="477.2" y1="48" x2="477.2" y2="338" stroke="#d0d7de" stroke-dasharray="4,3" stroke-width="1"/>
+<polyline fill="none" stroke="#1f2328" stroke-width="2.4" points="84.5,337.6 86.6,337.6 86.6,335.1 90.8,335.1 90.8,334.6 97.1,334.6 97.1,330.4 99.2,330.4 99.2,327.5 101.2,327.5 101.2,324.3 105.4,324.3 105.4,323.8 109.6,323.8 109.6,323.4 111.7,323.4 111.7,322.6 115.9,322.6 115.9,321.5 126.3,321.5 126.3,321.2 387.4,321.2 387.4,205.0 389.5,205.0 389.5,190.7 391.6,190.7 391.6,143.1 393.7,143.1 393.7,143.1 395.8,143.1 395.8,131.1 397.9,131.1 397.9,128.0 406.2,128.0 406.2,120.7 412.5,120.7 412.5,106.8 477.2,106.8 477.2,71.2 491.9,71.2 491.9,69.7 721.6,69.7 721.6,69.7"/>
+<polyline fill="none" stroke="#0969da" stroke-width="2.0" points="84.5,337.6 86.6,337.6 86.6,335.1 90.8,335.1 90.8,334.6 97.1,334.6 97.1,330.4 99.2,330.4 99.2,327.5 101.2,327.5 101.2,324.3 105.4,324.3 105.4,323.8 109.6,323.8 109.6,323.4 111.7,323.4 111.7,322.6 115.9,322.6 115.9,321.5 126.3,321.5 126.3,321.2 387.4,321.2 387.4,241.6 389.5,241.6 389.5,227.6 391.6,227.6 391.6,202.9 393.7,202.9 393.7,202.9 395.8,202.9 395.8,193.1 397.9,193.1 397.9,190.0 406.2,190.0 406.2,189.5 412.5,189.5 412.5,189.5 477.2,189.5 477.2,187.2 491.9,187.2 491.9,186.9 721.6,186.9 721.6,186.9"/>
+<polyline fill="none" stroke="#cf222e" stroke-width="2.0" points="84.5,338.0 86.6,338.0 86.6,338.0 90.8,338.0 90.8,338.0 97.1,338.0 97.1,338.0 99.2,338.0 99.2,338.0 101.2,338.0 101.2,338.0 105.4,338.0 105.4,338.0 109.6,338.0 109.6,338.0 111.7,338.0 111.7,338.0 115.9,338.0 115.9,338.0 126.3,338.0 126.3,338.0 387.4,338.0 387.4,301.3 389.5,301.3 389.5,301.1 391.6,301.1 391.6,278.2 393.7,278.2 393.7,278.2 395.8,278.2 395.8,276.0 397.9,276.0 397.9,276.0 406.2,276.0 406.2,269.2 412.5,269.2 412.5,255.3 477.2,255.3 477.2,222.0 491.9,222.0 491.9,220.8 721.6,220.8 721.6,220.8"/>
+<circle cx="721.6" cy="69.7" r="3.5" fill="#1f2328"/>
+<circle cx="721.6" cy="186.9" r="3.5" fill="#0969da"/>
+<circle cx="721.6" cy="220.8" r="3.5" fill="#cf222e"/>
+<text x="130.3" y="306.0" class="annot">手書き期 (〜2/15, 694行)</text>
+<text x="381.4" y="64.0" text-anchor="end" class="annot">AI協業・セルフホスト (6/20)</text>
+<text x="483.2" y="64.0" class="annot">Wasm対応 (8/2〜)</text>
+<rect x="78" y="52" width="262" height="58" rx="4" fill="#ffffff" fill-opacity="0.94" stroke="#d0d7de"/>
+<line x1="86" y1="64" x2="104" y2="64" stroke="#1f2328" stroke-width="2.4"/>
+<text x="110" y="68" class="legend">合計 (11,102 行)</text>
+<line x1="86" y1="81" x2="104" y2="81" stroke="#0969da" stroke-width="2.4"/>
+<text x="110" y="85" class="legend">フロントエンド source/d2qbe (6,252 行)</text>
+<line x1="86" y1="98" x2="104" y2="98" stroke="#cf222e" stroke-width="2.4"/>
+<text x="110" y="102" class="legend">バックエンド source/dqbe (4,850 行)</text>
+<text x="730" y="388" text-anchor="end" class="axis">対象: source/ 配下の .d ファイル（git first-parent 履歴より集計）</text>
+</svg>
