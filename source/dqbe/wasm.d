@@ -503,12 +503,26 @@ struct WasmBlock {
   int end;
 }
 
-bool append_return(ref ByteBuffer body, FunctionDef* fn, Instruction* inst) {
+bool function_uses_alloc(FunctionDef* fn) {
+  for (int i = 0; i < fn.inst_count; i++) {
+    Instruction* inst = &fn.instructions[i];
+    if (inst.kind == InstKind.IK_assign && strncmp(inst.op, "alloc", 5) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool append_return(ref ByteBuffer body, FunctionDef* fn, Instruction* inst, int saved_sp) {
   if (fn.ret_type == 'w') {
     if (!inst.arg1 || !append_value(body, fn, inst.arg1)) return false;
   } else if (inst.arg1) {
     wasm_error("void function cannot return a value");
     return false;
+  }
+  if (saved_sp >= 0) {
+    if (!append_byte(body, WASM_LOCAL_GET) || !append_u32(body, cast(uint) saved_sp) ||
+        !append_byte(body, WASM_GLOBAL_SET) || !append_u32(body, 0)) return false;
   }
   return append_byte(body, WASM_RETURN);
 }
@@ -526,7 +540,7 @@ int find_block(WasmBlock[10000]* blocks, int block_count, const(char)* label) {
   return -1;
 }
 
-bool append_dispatcher_body(ref ByteBuffer body, FunctionDef* fn, int program_counter) {
+bool append_dispatcher_body(ref ByteBuffer body, FunctionDef* fn, int program_counter, int saved_sp) {
   WasmBlock[10000] blocks;
   int block_count = 0;
   for (int i = 0; i < fn.inst_count; i++) {
@@ -579,7 +593,7 @@ bool append_dispatcher_body(ref ByteBuffer body, FunctionDef* fn, int program_co
         continue;
       }
       if (inst.kind == InstKind.IK_ret) {
-        if (!append_return(body, fn, inst)) return false;
+        if (!append_return(body, fn, inst, saved_sp)) return false;
         terminates = true;
         continue;
       }
@@ -649,7 +663,11 @@ bool needs_dispatcher(FunctionDef* fn) {
 bool append_function_body(ref ByteBuffer code, FunctionDef* fn) {
   ByteBuffer body;
   bool dispatcher = needs_dispatcher(fn);
-  int locals = local_count(fn) + (dispatcher ? 1 : 0);
+  bool has_alloc = function_uses_alloc(fn);
+  int base_locals = local_count(fn);
+  int program_counter = fn.params_count + base_locals;
+  int saved_sp = has_alloc ? (program_counter + (dispatcher ? 1 : 0)) : -1;
+  int locals = base_locals + (dispatcher ? 1 : 0) + (has_alloc ? 1 : 0);
   if (!append_u32(body, cast(uint) locals)) return false;
   for (int i = 0; i < locals; i++) {
     if (!append_u32(body, 1) || !append_byte(body, WASM_I32)) {
@@ -658,8 +676,16 @@ bool append_function_body(ref ByteBuffer code, FunctionDef* fn) {
     }
   }
 
+  if (has_alloc) {
+    if (!append_byte(body, WASM_GLOBAL_GET) || !append_u32(body, 0) ||
+        !append_byte(body, WASM_LOCAL_SET) || !append_u32(body, cast(uint) saved_sp)) {
+      dispose(body);
+      return false;
+    }
+  }
+
   if (dispatcher) {
-    if (!append_dispatcher_body(body, fn, fn.params_count + local_count(fn))) {
+    if (!append_dispatcher_body(body, fn, program_counter, saved_sp)) {
       dispose(body);
       return false;
     }
@@ -705,7 +731,7 @@ bool append_function_body(ref ByteBuffer code, FunctionDef* fn) {
       continue;
     }
     if (inst.kind == InstKind.IK_ret) {
-      if (!append_return(body, fn, inst)) {
+      if (!append_return(body, fn, inst, saved_sp)) {
         dispose(body);
         return false;
       }
@@ -997,4 +1023,34 @@ unittest {
   assert(emit_wasm_program(output));
   fclose(output);
   remove("tmp_wasm_halfword_memory_test.wasm");
+}
+
+unittest {
+  char* input = cast(char*) "export function w $main() {\n@start\n%address =w alloc4 4\nstorew 42, %address\n%value =w loadw %address\nret %value\n}\n";
+  token = tokenize(input);
+  parse_program();
+
+  FILE* output = fopen("tmp_wasm_stack_restore_test.wasm", "wb");
+  assert(output != null);
+  assert(emit_wasm_program(output));
+  fclose(output);
+
+  output = fopen("tmp_wasm_stack_restore_test.wasm", "rb");
+  assert(output != null);
+  ubyte[256] binary;
+  int len = cast(int) fread(&binary[0], 1, binary.length, output);
+  fclose(output);
+  remove("tmp_wasm_stack_restore_test.wasm");
+
+  // Verify saved_sp restore sequence before return: local.get 2, global.set 0, return
+  bool found_restore = false;
+  for (int i = 0; i + 4 < len; i++) {
+    if (binary[i] == WASM_LOCAL_GET && binary[i + 1] == 2 &&
+        binary[i + 2] == WASM_GLOBAL_SET && binary[i + 3] == 0 &&
+        binary[i + 4] == WASM_RETURN) {
+      found_restore = true;
+      break;
+    }
+  }
+  assert(found_restore);
 }

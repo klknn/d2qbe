@@ -43,4 +43,25 @@ grep -q 'void floodSelect' demo/wasm4/samegame.d
 grep -q 'void applyGravityAndShift' demo/wasm4/samegame.d
 grep -q 'readGamepad' demo/wasm4/samegame.d
 
+JSC=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc
+if [ -x "$JSC" ]; then
+  "$JSC" -e '
+    for (const cart of ["tetromino", "minicraft", "flight", "snake", "puyo", "samegame"]) {
+      const path = "tmp_wasm4/" + cart + ".wasm";
+      const bytes = readFile(path, "binary");
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
+      const env = { memory, rect(x, y, w, h) {} };
+      const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env });
+      const view = new Uint8Array(memory.buffer);
+      inst.exports.start();
+      for (let frame = 1; frame <= 1200; frame++) {
+        // Exercise directional input, action button, and reset button over 20s of 60fps gameplay.
+        view[22] = (frame % 17 === 0) ? 32 : ((frame % 23 === 0) ? 128 : ((frame % 31 === 0) ? 1 : 0));
+        inst.exports.update();
+      }
+    }
+  '
+  echo "PASS: WASM-4 carts survive 1200 frames of 60fps gameplay in fixed 64KB memory (jsc)"
+fi
+
 echo "PASS: D-only WASM-4 cartridges build with drawing, input, Snake, Puyo, and SameGame state ABI"
