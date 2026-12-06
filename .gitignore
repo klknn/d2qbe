@@ -26,6 +26,8 @@ docs/*
 !docs/loc_growth.svg
 !docs/images/
 !docs/images/*.jpg
+!docs/play/
+!docs/play/*.html
 /d2qbe
 d2qbe.so
 d2qbe.dylib
