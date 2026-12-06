@@ -24,6 +24,8 @@ docs/*
 !docs/wasm.md
 !docs/ac2026.md
 !docs/loc_growth.svg
+!docs/images/
+!docs/images/*.jpg
 /d2qbe
 d2qbe.so
 d2qbe.dylib
