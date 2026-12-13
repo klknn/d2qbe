@@ -465,6 +465,137 @@ void collect_locals(Node* node) {
   }
 }
 
+unittest {
+  Node* var1 = new_node(NodeKind.NK_var_decl);
+  Token t1;
+  t1.str = cast(char*) "abc";
+  t1.len = 3;
+  var1.ident = &t1;
+  var1.type.name = "int";
+
+  locals_count = 0;
+  collect_locals(var1);
+  assert(locals_count == 1);
+  assert(strcmp(locals[0].name, "abc") == 0);
+  assert(strcmp(locals[0].type.name, "int") == 0);
+
+  Node* var2 = new_node(NodeKind.NK_lvar);
+  var2.ident = &t1;
+
+  Node* addr = new_node(NodeKind.NK_addr);
+  addr.lhs = var2;
+
+  Node* assign = new_node(NodeKind.NK_assign);
+  Token t2;
+  t2.str = cast(char*) "b";
+  t2.len = 1;
+  assign.lhs = new_node(NodeKind.NK_lvar);
+  assign.lhs.ident = &t2;
+  assign.rhs = addr;
+
+  collect_locals(assign);
+  Type b_type;
+  get_local_type(&t2, &b_type);
+  assert(strcmp(b_type.name, "int") == 0);
+  assert(b_type.ptr_depth == 1);
+
+  Token t_auto;
+  t_auto.str = cast(char*) "auto_var";
+  t_auto.len = 8;
+
+  Node* auto_decl = new_node(NodeKind.NK_var_decl);
+  auto_decl.ident = &t_auto;
+  auto_decl.type.name = "auto";
+  auto_decl.lhs = new_node_num(42);
+
+  collect_locals(auto_decl);
+  Type auto_type;
+  get_local_type(&t_auto, &auto_type);
+  assert(strcmp(auto_type.name, "int") == 0);
+  assert(auto_type.ptr_depth == 0);
+  locals_count = 0;
+}
+
+unittest {
+  registered_structs_count = 0;
+  init_types();
+  user_input = cast(char*) "struct URefPt { int x; int y; } void f() { int[4] arr; foreach (ref se; arr[1 .. 3]) { se = 1; } int*[] ps; foreach (ref pe; ps) { } URefPt[2] pts; foreach (ref rp; pts) { rp.x = 1; } }";
+  token = tokenize(user_input);
+  code_count = 0;
+  program();
+  assert(code_count == 1 && code[0].kind == NodeKind.NK_defun);
+  locals_count = 0;
+  collect_locals(code[0].then);
+
+  Token t_se;
+  t_se.str = cast(char*) "se";
+  t_se.len = 2;
+  Type se_type;
+  get_local_type(&t_se, &se_type);
+  assert(se_type.is_ref && strcmp(se_type.name, "int") == 0 && se_type.ptr_depth == 0);
+
+  Token t_pe;
+  t_pe.str = cast(char*) "pe";
+  t_pe.len = 2;
+  Type pe_type;
+  get_local_type(&t_pe, &pe_type);
+  assert(pe_type.is_ref && strcmp(pe_type.name, "int") == 0 && pe_type.ptr_depth == 1);
+
+  Token t_rp;
+  t_rp.str = cast(char*) "rp";
+  t_rp.len = 2;
+  Type rp_type;
+  get_local_type(&t_rp, &rp_type);
+  assert(rp_type.is_ref && strcmp(rp_type.name, "URefPt") == 0 && rp_type.ptr_depth == 0);
+
+  code_count = 0;
+  registered_structs_count = 0;
+  locals_count = 0;
+}
+
+unittest {
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  code_count = 0;
+  init_types();
+  user_input = cast(char*) "struct UValRng { int cur; int end; bool empty() { return cur >= end; } double front() { return 1.5; } void popFront() { cur = cur + 1; } double back() { return 2.5; } void popBack() { end = end - 1; } } struct URefRng { int* p; int n; bool empty() { return n <= 0; } ref int front() { return p[0]; } void popFront() { p = p + 1; n = n - 1; } } struct UUfcsRng { int cur; int end; } bool empty(UUfcsRng r) { return r.cur >= r.end; } int front(UUfcsRng r) { return r.cur; } void popFront(ref UUfcsRng r) { r.cur = r.cur + 1; } void test_ranges() { UValRng vr; foreach (v1; vr) {} foreach (ref v2; vr) {} foreach_reverse (v3; vr) {} URefRng rr; foreach (r1; rr) {} foreach (ref r2; rr) {} UUfcsRng ur; foreach (u1; ur) {} }";
+  token = tokenize(user_input);
+  program();
+  Node* test_ranges_fn = code[code_count - 1];
+  assert(test_ranges_fn != null && test_ranges_fn.kind == NodeKind.NK_defun);
+  locals_count = 0;
+  collect_locals(test_ranges_fn.then);
+
+  Token tv1; tv1.str = cast(char*) "v1"; tv1.len = 2;
+  Type ty_v1; get_local_type(&tv1, &ty_v1);
+  assert(!ty_v1.is_ref && strcmp(ty_v1.name, "double") == 0);
+
+  Token tv2; tv2.str = cast(char*) "v2"; tv2.len = 2;
+  Type ty_v2; get_local_type(&tv2, &ty_v2);
+  assert(!ty_v2.is_ref && strcmp(ty_v2.name, "double") == 0);
+
+  Token tv3; tv3.str = cast(char*) "v3"; tv3.len = 2;
+  Type ty_v3; get_local_type(&tv3, &ty_v3);
+  assert(!ty_v3.is_ref && strcmp(ty_v3.name, "double") == 0);
+
+  Token tr1; tr1.str = cast(char*) "r1"; tr1.len = 2;
+  Type ty_r1; get_local_type(&tr1, &ty_r1);
+  assert(!ty_r1.is_ref && strcmp(ty_r1.name, "int") == 0);
+
+  Token tr2; tr2.str = cast(char*) "r2"; tr2.len = 2;
+  Type ty_r2; get_local_type(&tr2, &ty_r2);
+  assert(ty_r2.is_ref && strcmp(ty_r2.name, "int") == 0);
+
+  Token tu1; tu1.str = cast(char*) "u1"; tu1.len = 2;
+  Type ty_u1; get_local_type(&tu1, &ty_u1);
+  assert(!ty_u1.is_ref && strcmp(ty_u1.name, "int") == 0);
+
+  code_count = 0;
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  locals_count = 0;
+}
+
 Node*[MAX_ACTIVE_RAII] active_raii_stack;
 int active_raii_stack_count = 0;
 
@@ -661,6 +792,32 @@ FunctionSymbol* resolve_overload_by_nodes(const(char)* base_name, NodeList* args
   }
 
   return best_candidate;
+}
+
+unittest {
+  registered_functions_count = 0;
+  code_count = 0;
+  user_input = cast(char*) "void ov(int x) {} void ov(ref int x) {} void ov(ref double d) {} void caller() { int iv = 1; double dv = 2.0; ov(iv); ov(5); ov(dv); }";
+  token = tokenize(user_input);
+  program();
+  assert(code_count == 4);
+  locals_count = 0;
+  collect_locals(code[3].then);
+  NodeList* st = &code[3].then.statements;
+  st = st.next;
+  st = st.next;
+  FunctionSymbol* ov_lval = resolve_overload_by_nodes("ov", &st.value.args, 1);
+  assert(ov_lval != null && strcmp(ov_lval.name, "_D_ov_refi") == 0);
+  st = st.next;
+  FunctionSymbol* ov_rval = resolve_overload_by_nodes("ov", &st.value.args, 1);
+  assert(ov_rval != null && strcmp(ov_rval.name, "_D_ov_i") == 0);
+  st = st.next;
+  FunctionSymbol* ov_dbl = resolve_overload_by_nodes("ov", &st.value.args, 1);
+  assert(ov_dbl != null && strcmp(ov_dbl.name, "_D_ov_refd") == 0);
+
+  code_count = 0;
+  registered_functions_count = 0;
+  locals_count = 0;
 }
 
 FunctionSymbol* resolve_overload(const(char)* base_name, int* args_regs, int num_args) {
@@ -936,6 +1093,64 @@ FunctionSymbol* resolve_funcall_symbol(Node* node, bool is_infer, bool* out_is_m
     return fs;
   }
   return find_function(name);
+}
+
+unittest {
+  init_types();
+  code_count = 0;
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  locals_count = 0;
+  user_input = cast(char*) "struct Box { int v; int get() { return v; } } int get(Box b) { return b.v + 100; } int add(int a, int b) { return a + b; } double to_d(int a) { return 1.0; } int main() { int x = 3; Box b; auto y = x.add(2); auto d = x.to_d(); int g = b.get(); return 0; }";
+  token = tokenize(user_input);
+  program();
+
+  Token tx;
+  tx.str = cast(char*) "x";
+  tx.len = 1;
+  Type int_t;
+  int_t.name = "int";
+  add_local(&tx, &int_t);
+
+  user_input = cast(char*) "x.to_d();";
+  token = tokenize(user_input);
+  Node* ufcs_d = stmt();
+  Type ufcs_d_type;
+  get_expr_type(ufcs_d, &ufcs_d_type);
+  assert(strcmp(ufcs_d_type.name, "double") == 0 && ufcs_d_type.ptr_depth == 0);
+
+  user_input = cast(char*) "x.add(2).to_d();";
+  token = tokenize(user_input);
+  Node* ufcs_chain = stmt();
+  Type ufcs_chain_type;
+  get_expr_type(ufcs_chain, &ufcs_chain_type);
+  assert(strcmp(ufcs_chain_type.name, "double") == 0 && ufcs_chain_type.ptr_depth == 0);
+
+  Token tb;
+  tb.str = cast(char*) "b";
+  tb.len = 1;
+  Type box_t;
+  box_t.name = "Box";
+  add_local(&tb, &box_t);
+  user_input = cast(char*) "b.get();";
+  token = tokenize(user_input);
+  Node* mem_call = stmt();
+  bool is_mem_flag = false;
+  FunctionSymbol* resolved_mem = resolve_funcall_symbol(mem_call, false, &is_mem_flag);
+  assert(resolved_mem != null && is_mem_flag && resolved_mem.is_member);
+
+  user_input = cast(char*) "x.add(2);";
+  token = tokenize(user_input);
+  Node* ufcs_add = stmt();
+  bool is_ufcs_mem = true;
+  FunctionSymbol* resolved_ufcs = resolve_funcall_symbol(ufcs_add, false, &is_ufcs_mem);
+  assert(resolved_ufcs != null && !is_ufcs_mem && !resolved_ufcs.is_member);
+  assert(strcmp(resolved_ufcs.unmangled_name, "add") == 0);
+
+  code_count = 0;
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  locals_count = 0;
 }
 
 FunctionSymbol* find_dot_ufcs(Node* dot_node, bool is_infer, bool* out_is_member) {
@@ -3622,216 +3837,4 @@ int gen(Node* node) {
       return 0;
     }
   assert(0);
-}
-
-unittest {
-  Node* var1 = new_node(NodeKind.NK_var_decl);
-  Token t1;
-  t1.str = cast(char*) "abc";
-  t1.len = 3;
-  var1.ident = &t1;
-  var1.type.name = "int";
-  
-  locals_count = 0;
-  collect_locals(var1);
-  assert(locals_count == 1);
-  assert(strcmp(locals[0].name, "abc") == 0);
-  assert(strcmp(locals[0].type.name, "int") == 0);
-
-  // Test type inference: b = &abc
-  Node* var2 = new_node(NodeKind.NK_lvar);
-  var2.ident = &t1; // "abc"
-  
-  Node* addr = new_node(NodeKind.NK_addr);
-  addr.lhs = var2; // &abc
-  
-  Node* assign = new_node(NodeKind.NK_assign);
-  Token t2;
-  t2.str = cast(char*) "b";
-  t2.len = 1;
-  assign.lhs = new_node(NodeKind.NK_lvar);
-  assign.lhs.ident = &t2;
-  assign.rhs = addr;
-  
-  collect_locals(assign);
-  Type b_type;
-  get_local_type(&t2, &b_type);
-  assert(strcmp(b_type.name, "int") == 0);
-  assert(b_type.ptr_depth == 1); // should be int*
-
-  // Test auto local variable type inference in collect_locals
-  Token t_auto;
-  t_auto.str = cast(char*) "auto_var";
-  t_auto.len = 8;
-  
-  Node* auto_decl = new_node(NodeKind.NK_var_decl);
-  auto_decl.ident = &t_auto;
-  auto_decl.type.name = "auto";
-  auto_decl.lhs = new_node_num(42); // auto auto_var = 42;
-
-  collect_locals(auto_decl);
-  Type auto_type;
-  get_local_type(&t_auto, &auto_type);
-  assert(strcmp(auto_type.name, "int") == 0);
-  assert(auto_type.ptr_depth == 0);
-
-  // Test UFCS resolution & type inference (get_expr_type / infer_type)
-  init_types();
-  code_count = 0;
-  registered_functions_count = 0;
-  registered_structs_count = 0;
-  locals_count = 0;
-  user_input = cast(char*) "struct Box { int v; int get() { return v; } } int get(Box b) { return b.v + 100; } int add(int a, int b) { return a + b; } double to_d(int a) { return 1.0; } int main() { int x = 3; Box b; auto y = x.add(2); auto d = x.to_d(); int g = b.get(); return 0; }";
-  token = tokenize(user_input);
-  program();
-
-  // Check get_expr_type on UFCS call x.to_d() -> double
-  Token tx;
-  tx.str = cast(char*) "x";
-  tx.len = 1;
-  Type int_t;
-  int_t.name = "int";
-  add_local(&tx, &int_t);
-
-  user_input = cast(char*) "x.to_d();";
-  token = tokenize(user_input);
-  Node* ufcs_d = stmt();
-  Type ufcs_d_type;
-  get_expr_type(ufcs_d, &ufcs_d_type);
-  assert(strcmp(ufcs_d_type.name, "double") == 0 && ufcs_d_type.ptr_depth == 0);
-
-  // Check chained UFCS get_expr_type: x.add(2).to_d() -> double
-  user_input = cast(char*) "x.add(2).to_d();";
-  token = tokenize(user_input);
-  Node* ufcs_chain = stmt();
-  Type ufcs_chain_type;
-  get_expr_type(ufcs_chain, &ufcs_chain_type);
-  assert(strcmp(ufcs_chain_type.name, "double") == 0 && ufcs_chain_type.ptr_depth == 0);
-
-  // Check member function precedence over free function with same name
-  Token tb;
-  tb.str = cast(char*) "b";
-  tb.len = 1;
-  Type box_t;
-  box_t.name = "Box";
-  add_local(&tb, &box_t);
-  user_input = cast(char*) "b.get();";
-  token = tokenize(user_input);
-  Node* mem_call = stmt();
-  bool is_mem_flag = false;
-  FunctionSymbol* resolved_mem = resolve_funcall_symbol(mem_call, false, &is_mem_flag);
-  assert(resolved_mem != null && is_mem_flag && resolved_mem.is_member);
-
-  // Check UFCS fallback on scalar: x.add(2) resolves to free function _D_add_i_i
-  user_input = cast(char*) "x.add(2);";
-  token = tokenize(user_input);
-  Node* ufcs_add = stmt();
-  bool is_ufcs_mem = true;
-  FunctionSymbol* resolved_ufcs = resolve_funcall_symbol(ufcs_add, false, &is_ufcs_mem);
-  assert(resolved_ufcs != null && !is_ufcs_mem && !resolved_ufcs.is_member);
-  assert(strcmp(resolved_ufcs.unmangled_name, "add") == 0);
-
-  // Test collect_locals + infer_type for foreach (ref x; slice_expr) and pointer slices (Phase 9.3)
-  registered_structs_count = 0;
-  init_types();
-  user_input = cast(char*) "struct URefPt { int x; int y; } void f() { int[4] arr; foreach (ref se; arr[1 .. 3]) { se = 1; } int*[] ps; foreach (ref pe; ps) { } URefPt[2] pts; foreach (ref rp; pts) { rp.x = 1; } }";
-  token = tokenize(user_input);
-  code_count = 0;
-  program();
-  assert(code_count == 1 && code[0].kind == NodeKind.NK_defun);
-  locals_count = 0;
-  collect_locals(code[0].then);
-
-  Token t_se;
-  t_se.str = cast(char*) "se";
-  t_se.len = 2;
-  Type se_type;
-  get_local_type(&t_se, &se_type);
-  assert(se_type.is_ref);
-  assert(strcmp(se_type.name, "int") == 0);
-  assert(se_type.ptr_depth == 0);
-
-  Token t_pe;
-  t_pe.str = cast(char*) "pe";
-  t_pe.len = 2;
-  Type pe_type;
-  get_local_type(&t_pe, &pe_type);
-  assert(pe_type.is_ref);
-  assert(strcmp(pe_type.name, "int") == 0);
-  assert(pe_type.ptr_depth == 1);
-
-  Token t_rp;
-  t_rp.str = cast(char*) "rp";
-  t_rp.len = 2;
-  Type rp_type;
-  get_local_type(&t_rp, &rp_type);
-  assert(rp_type.is_ref);
-  assert(strcmp(rp_type.name, "URefPt") == 0);
-  assert(rp_type.ptr_depth == 0);
-
-  // Test resolve_overload_by_nodes for ref vs value and ref int vs ref double
-  registered_functions_count = 0;
-  code_count = 0;
-  user_input = cast(char*) "void ov(int x) {} void ov(ref int x) {} void ov(ref double d) {} void caller() { int iv = 1; double dv = 2.0; ov(iv); ov(5); ov(dv); }";
-  token = tokenize(user_input);
-  program();
-  assert(code_count == 4);
-  locals_count = 0;
-  collect_locals(code[3].then);
-  NodeList* st = &code[3].then.statements;
-  st = st.next; // dv
-  st = st.next; // ov(iv)
-  FunctionSymbol* ov_lval = resolve_overload_by_nodes("ov", &st.value.args, 1);
-  assert(ov_lval != null && strcmp(ov_lval.name, "_D_ov_refi") == 0);
-  st = st.next; // ov(5)
-  FunctionSymbol* ov_rval = resolve_overload_by_nodes("ov", &st.value.args, 1);
-  assert(ov_rval != null && strcmp(ov_rval.name, "_D_ov_i") == 0);
-  st = st.next; // ov(dv)
-  FunctionSymbol* ov_dbl = resolve_overload_by_nodes("ov", &st.value.args, 1);
-  assert(ov_dbl != null && strcmp(ov_dbl.name, "_D_ov_refd") == 0);
-
-  // Test Phase 9.5: Range-based foreach local/type collection (member, ref front, value front, bidir, UFCS)
-  registered_functions_count = 0;
-  registered_structs_count = 0;
-  code_count = 0;
-  init_types();
-  user_input = cast(char*) "struct UValRng { int cur; int end; bool empty() { return cur >= end; } double front() { return 1.5; } void popFront() { cur = cur + 1; } double back() { return 2.5; } void popBack() { end = end - 1; } } struct URefRng { int* p; int n; bool empty() { return n <= 0; } ref int front() { return p[0]; } void popFront() { p = p + 1; n = n - 1; } } struct UUfcsRng { int cur; int end; } bool empty(UUfcsRng r) { return r.cur >= r.end; } int front(UUfcsRng r) { return r.cur; } void popFront(ref UUfcsRng r) { r.cur = r.cur + 1; } void test_ranges() { UValRng vr; foreach (v1; vr) {} foreach (ref v2; vr) {} foreach_reverse (v3; vr) {} URefRng rr; foreach (r1; rr) {} foreach (ref r2; rr) {} UUfcsRng ur; foreach (u1; ur) {} }";
-  token = tokenize(user_input);
-  program();
-  Node* test_ranges_fn = code[code_count - 1];
-  assert(test_ranges_fn != null && test_ranges_fn.kind == NodeKind.NK_defun);
-  locals_count = 0;
-  collect_locals(test_ranges_fn.then);
-
-  Token tv1; tv1.str = cast(char*) "v1"; tv1.len = 2;
-  Type ty_v1; get_local_type(&tv1, &ty_v1);
-  assert(!ty_v1.is_ref && strcmp(ty_v1.name, "double") == 0);
-
-  Token tv2; tv2.str = cast(char*) "v2"; tv2.len = 2;
-  Type ty_v2; get_local_type(&tv2, &ty_v2);
-  // front() returns double by value, so ref loop var falls back to local copy (is_ref == false)
-  assert(!ty_v2.is_ref && strcmp(ty_v2.name, "double") == 0);
-
-  Token tv3; tv3.str = cast(char*) "v3"; tv3.len = 2;
-  Type ty_v3; get_local_type(&tv3, &ty_v3);
-  assert(!ty_v3.is_ref && strcmp(ty_v3.name, "double") == 0);
-
-  Token tr1; tr1.str = cast(char*) "r1"; tr1.len = 2;
-  Type ty_r1; get_local_type(&tr1, &ty_r1);
-  assert(!ty_r1.is_ref && strcmp(ty_r1.name, "int") == 0);
-
-  Token tr2; tr2.str = cast(char*) "r2"; tr2.len = 2;
-  Type ty_r2; get_local_type(&tr2, &ty_r2);
-  // front() returns ref int, so ref loop var binds by reference (is_ref == true)
-  assert(ty_r2.is_ref && strcmp(ty_r2.name, "int") == 0);
-
-  Token tu1; tu1.str = cast(char*) "u1"; tu1.len = 2;
-  Type ty_u1; get_local_type(&tu1, &ty_u1);
-  assert(!ty_u1.is_ref && strcmp(ty_u1.name, "int") == 0);
-
-  // Reset global state so other module unittests start clean
-  code_count = 0;
-  registered_functions_count = 0;
-  registered_structs_count = 0;
-  locals_count = 0;
 }

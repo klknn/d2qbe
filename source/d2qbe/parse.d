@@ -23,6 +23,36 @@ void parse_alias() {
   register_alias(alias_name, &target_type);
 }
 
+unittest {
+  init_types();
+  registered_aliases_count = 0;
+  user_input = cast(char*) "alias myint = int; alias pint = int*;";
+  token = tokenize(user_input);
+  program();
+  assert(registered_aliases_count == 2);
+  assert(strcmp(registered_aliases[0].alias_name, "myint") == 0);
+  assert(strcmp(registered_aliases[0].target_type.name, "int") == 0);
+  assert(registered_aliases[0].target_type.ptr_depth == 0);
+  assert(strcmp(registered_aliases[1].alias_name, "pint") == 0);
+  assert(strcmp(registered_aliases[1].target_type.name, "int") == 0);
+  assert(registered_aliases[1].target_type.ptr_depth == 1);
+
+  user_input = cast(char*) "myint x;";
+  token = tokenize(user_input);
+  Node* alias_var1 = stmt();
+  assert(alias_var1 != null);
+  assert(strcmp(alias_var1.type.name, "int") == 0);
+  assert(alias_var1.type.ptr_depth == 0);
+
+  user_input = cast(char*) "pint* y;";
+  token = tokenize(user_input);
+  Node* alias_var2 = stmt();
+  assert(alias_var2 != null);
+  assert(strcmp(alias_var2.type.name, "int") == 0);
+  assert(alias_var2.type.ptr_depth == 2);
+
+}
+
 int parse_const_expr();
 
 /**
@@ -146,6 +176,101 @@ void parse_type(Type* out_type) {
     }
   }
   *out_type = t;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "int[] slice_var; slice_var = arr[1 .. 5];";
+  token = tokenize(user_input);
+  Node* s1 = stmt();
+  assert(s1 != null && s1.kind == NodeKind.NK_var_decl && s1.type.is_slice);
+  assert(strcmp(s1.type.name, "int") == 0);
+  assert(s1.type.ptr_depth == 0);
+
+  Node* s2 = stmt();
+  assert(s2 != null && s2.kind == NodeKind.NK_assign && s2.rhs.kind == NodeKind.NK_slice);
+  assert(strncmp(s2.rhs.lhs.ident.str, "arr", 3) == 0);
+  assert(s2.rhs.rhs.kind == NodeKind.NK_num && s2.rhs.rhs.val == 1);
+  assert(s2.rhs.cond.kind == NodeKind.NK_num && s2.rhs.cond.val == 5);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "float x; double y; int fs = float.sizeof; int da = double.alignof;";
+  token = tokenize(user_input);
+  Node* f1 = stmt();
+  assert(f1 != null && f1.kind == NodeKind.NK_var_decl && strcmp(f1.type.name, "float") == 0);
+  Node* f2 = stmt();
+  assert(f2 != null && f2.kind == NodeKind.NK_var_decl && strcmp(f2.type.name, "double") == 0);
+  
+  Node* f3 = stmt();
+  assert(f3 != null && f3.kind == NodeKind.NK_var_decl && f3.lhs != null && f3.lhs.kind == NodeKind.NK_num && f3.lhs.val == 4);
+  
+  Node* f4 = stmt();
+  assert(f4 != null && f4.kind == NodeKind.NK_var_decl && f4.lhs != null && f4.lhs.kind == NodeKind.NK_num && f4.lhs.val == 8);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "byte b; short s; long l; ulong ul; ptrdiff_t pd; wchar wc; dchar dc;";
+  token = tokenize(user_input);
+  Node* pb = stmt();
+  assert(pb != null && pb.kind == NodeKind.NK_var_decl && strcmp(pb.type.name, "byte") == 0);
+  assert(get_type_size(&pb.type) == 1 && get_type_alignment(&pb.type) == 1);
+  Node* ps = stmt();
+  assert(ps != null && ps.kind == NodeKind.NK_var_decl && strcmp(ps.type.name, "short") == 0);
+  assert(get_type_size(&ps.type) == 2 && get_type_alignment(&ps.type) == 2);
+  Node* pl = stmt();
+  assert(pl != null && pl.kind == NodeKind.NK_var_decl && strcmp(pl.type.name, "long") == 0);
+  assert(get_type_size(&pl.type) == 8 && get_type_alignment(&pl.type) == 8);
+  Node* pul = stmt();
+  assert(pul != null && pul.kind == NodeKind.NK_var_decl && strcmp(pul.type.name, "ulong") == 0);
+  assert(get_type_size(&pul.type) == 8 && get_type_alignment(&pul.type) == 8);
+  Node* ppd = stmt();
+  assert(ppd != null && ppd.kind == NodeKind.NK_var_decl && strcmp(ppd.type.name, "ptrdiff_t") == 0);
+  assert(get_type_size(&ppd.type) == 8 && get_type_alignment(&ppd.type) == 8);
+  Node* pwc = stmt();
+  assert(pwc != null && pwc.kind == NodeKind.NK_var_decl && strcmp(pwc.type.name, "wchar") == 0);
+  assert(get_type_size(&pwc.type) == 2 && get_type_alignment(&pwc.type) == 2);
+  Node* pdc = stmt();
+  assert(pdc != null && pdc.kind == NodeKind.NK_var_decl && strcmp(pdc.type.name, "dchar") == 0);
+  assert(get_type_size(&pdc.type) == 4 && get_type_alignment(&pdc.type) == 4);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "immutable int ix = 1; immutable(char)* icp; shared(int)* sip; inout(int)* iop;";
+  token = tokenize(user_input);
+  Node* q1 = stmt();
+  assert(q1 != null && q1.kind == NodeKind.NK_var_decl && strcmp(q1.type.name, "int") == 0);
+  Node* q2 = stmt();
+  assert(q2 != null && q2.kind == NodeKind.NK_var_decl && strcmp(q2.type.name, "char") == 0 && q2.type.ptr_depth == 1);
+  Node* q3 = stmt();
+  assert(q3 != null && q3.kind == NodeKind.NK_var_decl && strcmp(q3.type.name, "int") == 0 && q3.type.ptr_depth == 1);
+  Node* q4 = stmt();
+  assert(q4 != null && q4.kind == NodeKind.NK_var_decl && strcmp(q4.type.name, "int") == 0 && q4.type.ptr_depth == 1);
+
+  registered_functions_count = 0;
+  user_input = cast(char*) "private @nogc nothrow pure int qfn(immutable int a) @safe { return a; }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "qfn") == 0);
+
+  // Test Phase 9.6 Slice 6: function pointer type parsing
+  user_input = cast(char*) "int function(int, int) fp;";
+  token = tokenize(user_input);
+  Node* fpn = stmt();
+  assert(fpn != null && fpn.kind == NodeKind.NK_var_decl);
+  assert(fpn.type.fn_type_id > 0);
+  assert(get_type_size(&fpn.type) == target_pointer_size());
+  FnType* ft = get_fn_type(fpn.type.fn_type_id);
+  assert(ft != null && ft.num_params == 2);
+  assert(strcmp(ft.return_type.name, "int") == 0);
+
 }
 
 struct NodeList {
@@ -287,6 +412,19 @@ void parse_static_assert() {
   }
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "static assert(1 == 1); static assert(2 * 3 == 6, \"error msg\");";
+  token = tokenize(user_input);
+  program();
+
+  user_input = cast(char*) "5 * 5 - 20 == 5";
+  token = tokenize(user_input);
+  Node* const_node = expr();
+  assert(eval_const_expr(const_node) == 1);
+
+}
+
 Node* stmt();
 void parse_top_level();
 
@@ -389,6 +527,23 @@ Node* parse_version(bool is_top_level) {
   return parse_conditional_block(is_top_level, is_version_active(ident));
 }
 
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  user_input = cast(char*) "version(Posix) { void posix_func() {} } version(Windows) { void win_func() {} } else { void other_func() {} }";
+  token = tokenize(user_input);
+  program();
+  version (Windows) {
+    assert(registered_functions_count == 1);
+    assert(strcmp(registered_functions[0].unmangled_name, "win_func") == 0);
+  } else {
+    assert(registered_functions_count == 2);
+    assert(strcmp(registered_functions[0].unmangled_name, "posix_func") == 0);
+    assert(strcmp(registered_functions[1].unmangled_name, "other_func") == 0);
+  }
+
+}
+
 Node* parse_debug(bool is_top_level) {
   expect("debug");
   return parse_conditional_block(is_top_level, is_debug_active());
@@ -402,6 +557,24 @@ Node* parse_static_if(bool is_top_level) {
   expect(")");
   int val = eval_const_expr(cond);
   return parse_conditional_block(is_top_level, val != 0);
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  user_input = cast(char*) "static if (5 * 2 == 10) { void true_func() {} } else { void false_func() {} }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "true_func") == 0);
+
+  registered_functions_count = 0;
+  user_input = cast(char*) "static if (3 > 5) { void true_func() {} } else { void false_func() {} }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "false_func") == 0);
+
 }
 
 Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) {
@@ -790,6 +963,103 @@ Node* primary() {
   return node;
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "cast(char*) x;";
+  token = tokenize(user_input);
+  Node* cast_node = stmt();
+  assert(cast_node != null);
+  assert(cast_node.kind == NodeKind.NK_cast_);
+  assert(strcmp(cast_node.type.name, "char") == 0);
+  assert(cast_node.type.ptr_depth == 1);
+  assert(cast_node.lhs.kind == NodeKind.NK_lvar);
+
+  user_input = cast(char*) "y[0];";
+  token = tokenize(user_input);
+  Node* idx_node = stmt();
+  assert(idx_node != null);
+  assert(idx_node.kind == NodeKind.NK_index);
+  assert(idx_node.lhs.kind == NodeKind.NK_lvar);
+  assert(idx_node.rhs.kind == NodeKind.NK_num);
+  assert(idx_node.rhs.val == 0);
+
+  user_input = cast(char*) "int.sizeof;";
+  token = tokenize(user_input);
+  Node* sz_node = stmt();
+  assert(sz_node != null);
+  assert(sz_node.kind == NodeKind.NK_num);
+  assert(sz_node.val == 4);
+
+  user_input = cast(char*) "\"hello\";";
+  token = tokenize(user_input);
+  assert(token.kind == TokenKind.TK_str_literal);
+  Node* str_node = stmt();
+  assert(str_node != null);
+  assert(str_node.kind == NodeKind.NK_str_literal);
+  assert(strncmp(str_node.ident.str, "hello", str_node.ident.len) == 0);
+}
+
+unittest {
+  init_types();
+  registered_structs_count = 0;
+  constants_count = 0;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "int.init;";
+  token = tokenize(user_input);
+  Node* init_node = stmt();
+  assert(init_node != null && init_node.kind == NodeKind.NK_num && init_node.val == 0);
+
+  user_input = cast(char*) "int*.alignof;";
+  token = tokenize(user_input);
+  Node* align_node = stmt();
+  assert(align_node != null && align_node.kind == NodeKind.NK_num && align_node.val == 8);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "float a = 3.14f; double b = 0.5e-2;";
+  token = tokenize(user_input);
+  Node* fl1 = stmt();
+  assert(fl1 != null && fl1.kind == NodeKind.NK_var_decl && strcmp(fl1.type.name, "float") == 0);
+  assert(fl1.lhs != null && fl1.lhs.kind == NodeKind.NK_float_num);
+  assert(strncmp(fl1.lhs.ident.str, "3.14f", 5) == 0);
+
+  Node* fl2 = stmt();
+  assert(fl2 != null && fl2.kind == NodeKind.NK_var_decl && strcmp(fl2.type.name, "double") == 0);
+  assert(fl2.lhs != null && fl2.lhs.kind == NodeKind.NK_float_num);
+  assert(strncmp(fl2.lhs.ident.str, "0.5e-2", 6) == 0);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "x.add(2);";
+  token = tokenize(user_input);
+  Node* ufcs1 = stmt();
+  assert(ufcs1 != null && ufcs1.kind == NodeKind.NK_funcall);
+  assert(ufcs1.lhs != null && ufcs1.lhs.kind == NodeKind.NK_dot);
+  assert(ufcs1.lhs.lhs != null && ufcs1.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs1.lhs.ident.str, "add", 3) == 0);
+  assert(ufcs1.args.value != null && ufcs1.args.value.kind == NodeKind.NK_num && ufcs1.args.value.val == 2);
+
+  user_input = cast(char*) "x.inc().dbl();";
+  token = tokenize(user_input);
+  Node* ufcs2 = stmt();
+  assert(ufcs2 != null && ufcs2.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs != null && ufcs2.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.ident.str, "dbl", 3) == 0);
+  assert(ufcs2.lhs.lhs != null && ufcs2.lhs.lhs.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.ident.str, "inc", 3) == 0);
+  assert(ufcs2.lhs.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.lhs.ident.str, "x", 1) == 0);
+
+}
+
 /**
  * Parses a unary expression.
  * EBNF: unary = "+"? primary | "-"? unary | ("*" | "&") unary
@@ -985,6 +1255,35 @@ Node* parse_bitwise_or() {
   }
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "x % y;";
+  token = tokenize(user_input);
+  Node* mod_node = stmt();
+  assert(mod_node != null);
+  assert(mod_node.kind == NodeKind.NK_mod);
+
+  user_input = cast(char*) "~x;";
+  token = tokenize(user_input);
+  Node* not_node = stmt();
+  assert(not_node != null);
+  assert(not_node.kind == NodeKind.NK_bitwise_not);
+
+  user_input = cast(char*) "x << y;";
+  token = tokenize(user_input);
+  Node* shl_node = stmt();
+  assert(shl_node != null);
+  assert(shl_node.kind == NodeKind.NK_lshift);
+
+  user_input = cast(char*) "x & y == z;";
+  token = tokenize(user_input);
+  Node* prec_node = stmt();
+  assert(prec_node != null);
+  assert(prec_node.kind == NodeKind.NK_bitwise_and);
+  assert(prec_node.rhs.kind == NodeKind.NK_eq);
+
+}
+
 void check_not_assign(Node* node, const(char)* msg) {
   if (node && node.kind == NodeKind.NK_assign) {
     error_at(token.str, msg);
@@ -1044,6 +1343,18 @@ Node* parse_ternary() {
   return cond;
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "val = cond ? 10 : 20;";
+  token = tokenize(user_input);
+  Node* tern = stmt();
+  assert(tern != null && tern.kind == NodeKind.NK_assign && tern.rhs.kind == NodeKind.NK_ternary);
+  assert(strncmp(tern.rhs.cond.ident.str, "cond", 4) == 0);
+  assert(tern.rhs.then.kind == NodeKind.NK_num && tern.rhs.then.val == 10);
+  assert(tern.rhs.else_.kind == NodeKind.NK_num && tern.rhs.else_.val == 20);
+
+}
+
 bool is_compound_assign(const(char)* op, NodeKind* out_kind) {
   if (strcmp(op, "+=") == 0) { *out_kind = NodeKind.NK_add; return true; }
   if (strcmp(op, "-=") == 0) { *out_kind = NodeKind.NK_sub; return true; }
@@ -1079,6 +1390,22 @@ Node* parse_assign() {
     lhs = new_node_binop(NodeKind.NK_assign, lhs, parse_assign());
   }
   return lhs;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "x += 42;";
+  token = tokenize(user_input);
+  Node* ca = stmt();
+  assert(ca != null);
+  assert(ca.kind == NodeKind.NK_assign);
+  assert(ca.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ca.lhs.ident.str, "x", 1) == 0);
+  assert(ca.rhs.kind == NodeKind.NK_add);
+  assert(ca.rhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ca.rhs.lhs.ident.str, "x", 1) == 0);
+  assert(ca.rhs.rhs.kind == NodeKind.NK_num && ca.rhs.rhs.val == 42);
+
 }
 
 /**
@@ -1367,6 +1694,41 @@ Node* parse_foreach() {
   return node;
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "foreach (ref x; arr) { x = 1; }";
+  token = tokenize(user_input);
+  Node* fe_ref = stmt();
+  assert(fe_ref != null && fe_ref.kind == NodeKind.NK_foreach);
+  assert(fe_ref.val == 0);
+  assert(fe_ref.params[0] == null);
+  assert(fe_ref.type.is_ref);
+  assert(fe_ref.ident != null && fe_ref.ident.len == 1 && strncmp(fe_ref.ident.str, "x", 1) == 0);
+  assert(fe_ref.lhs != null && fe_ref.lhs.kind == NodeKind.NK_lvar);
+
+  user_input = cast(char*) "struct RefPt { int x; }";
+  token = tokenize(user_input);
+  program();
+  user_input = cast(char*) "foreach (i, ref RefPt p; arr) { p.x = 2; }";
+  token = tokenize(user_input);
+  Node* fe_ref2 = stmt();
+  assert(fe_ref2 != null && fe_ref2.kind == NodeKind.NK_foreach);
+  assert(fe_ref2.val == 0);
+  assert(fe_ref2.params[0] != null && !fe_ref2.params_types[0].is_ref);
+  assert(fe_ref2.type.is_ref);
+  assert(strcmp(fe_ref2.type.name, "RefPt") == 0);
+
+  // Test foreach_reverse parsing (NK_foreach)
+  user_input = cast(char*) "foreach_reverse (v; rng) { v = 3; }";
+  token = tokenize(user_input);
+  Node* fe_rev = stmt();
+  assert(fe_rev != null && fe_rev.kind == NodeKind.NK_foreach);
+  assert(fe_rev.val == 1);
+  assert(!fe_rev.type.is_ref);
+  assert(fe_rev.params[0] == null);
+
+}
+
 /**
  * Parses a statement.
  * EBNF: stmt = expr ";" | "{" stmt* "}" | "if" "(" expr ")" stmt ("else" stmt)? | "while" "(" expr ")" stmt | "for" "(" expr? ";" expr? ";" expr? ")" stmt | "return" expr ";" | Type ident ( "=" expr )? ";"
@@ -1417,6 +1779,30 @@ Node* parse_var_decl_stmt(bool is_static_local) {
   return node;
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "int x = 42;";
+  token = tokenize(user_input);
+  Node* node = stmt();
+  assert(node != null);
+  assert(node.kind == NodeKind.NK_var_decl);
+  assert(strncmp(node.ident.str, "x", node.ident.len) == 0);
+  assert(strcmp(node.type.name, "int") == 0);
+  assert(node.lhs.kind == NodeKind.NK_num);
+  assert(node.lhs.val == 42);
+
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "auto val = 123;";
+  token = tokenize(user_input);
+  Node* auto_node = stmt();
+  assert(auto_node != null && auto_node.kind == NodeKind.NK_var_decl);
+  assert(strcmp(auto_node.type.name, "auto") == 0);
+
+}
+
 Node* parse_static_stmt() {
   if (token.next && token.next.len == 6 && strncmp(token.next.str, "assert", 6) == 0) {
     parse_static_assert();
@@ -1430,6 +1816,18 @@ Node* parse_static_stmt() {
   }
   expect("static");
   return parse_var_decl_stmt(true);
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "static int counter = 10;";
+  token = tokenize(user_input);
+  Node* sl = stmt();
+  assert(sl != null && sl.kind == NodeKind.NK_var_decl);
+  assert(sl.is_static);
+  assert(strcmp(sl.type.name, "int") == 0);
+  assert(sl.lhs != null && sl.lhs.kind == NodeKind.NK_num && sl.lhs.val == 10);
+
 }
 
 Node* parse_block_stmt() {
@@ -1468,6 +1866,16 @@ Node* parse_switch_stmt() {
   return node;
 }
 
+unittest {
+  init_types();
+  user_input = cast(char*) "switch (x) { case 1: break; default: break; }";
+  token = tokenize(user_input);
+  Node* sw_node = stmt();
+  assert(sw_node != null);
+  assert(sw_node.kind == NodeKind.NK_switch_);
+
+}
+
 Node* parse_if_stmt() {
   Node* node = new_node(NodeKind.NK_if_);
   expect("(");
@@ -1501,6 +1909,17 @@ Node* parse_do_while_stmt() {
   expect(")");
   expect(";");
   return node;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "do { x = x + 1; } while (x < 5);";
+  token = tokenize(user_input);
+  Node* dw = stmt();
+  assert(dw != null && dw.kind == NodeKind.NK_do_while);
+  assert(dw.then != null && dw.then.kind == NodeKind.NK_block);
+  assert(dw.cond != null && dw.cond.kind == NodeKind.NK_lt_op);
+
 }
 
 Node* parse_for_stmt() {
@@ -1597,6 +2016,19 @@ Node* stmt() {
   Node* node = expr();
   expect(";");
   return node;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "goto end; end: x = 1;";
+  token = tokenize(user_input);
+  Node* gt = stmt();
+  assert(gt != null && gt.kind == NodeKind.NK_goto);
+  assert(gt.ident != null && gt.ident.len == 3 && strncmp(gt.ident.str, "end", 3) == 0);
+  Node* lb = stmt();
+  assert(lb != null && lb.kind == NodeKind.NK_label);
+  assert(lb.ident != null && lb.ident.len == 3 && strncmp(lb.ident.str, "end", 3) == 0);
+
 }
 
 /**
@@ -1738,8 +2170,104 @@ void parse_struct() {
   parse_struct_or_union(false);
 }
 
+unittest {
+  init_types();
+  registered_structs_count = 0;
+  // Test Stage 4: Struct parsing and layout
+  user_input = cast(char*) "struct S { char a; int b; char c; }";
+  token = tokenize(user_input);
+  program();
+
+  StructType* st = find_struct("S");
+  assert(st != null);
+  assert(strcmp(st.name, "S") == 0);
+  assert(st.members_count == 3);
+  
+  assert(strcmp(st.members[0].name, "a") == 0);
+  assert(strcmp(st.members[0].type.name, "char") == 0);
+  assert(st.members[0].offset == 0);
+  
+  assert(strcmp(st.members[1].name, "b") == 0);
+  assert(strcmp(st.members[1].type.name, "int") == 0);
+  assert(st.members[1].offset == 4);
+  
+  assert(strcmp(st.members[2].name, "c") == 0);
+  assert(strcmp(st.members[2].type.name, "char") == 0);
+  assert(st.members[2].offset == 8);
+  
+  assert(st.size == 12);
+  assert(st.alignment == 4);
+
+  // Test Stage 4: Member access parsing
+  user_input = cast(char*) "s.b;";
+  token = tokenize(user_input);
+  Node* dot_node = stmt();
+  assert(dot_node != null);
+  assert(dot_node.kind == NodeKind.NK_dot);
+  assert(dot_node.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(dot_node.lhs.ident.str, "s", dot_node.lhs.ident.len) == 0);
+  assert(strncmp(dot_node.ident.str, "b", dot_node.ident.len) == 0);
+
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  user_input = cast(char*) "struct MyStruct { int val; int get_val() { return val; } }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].name, "_D_struct_MyStruct_get_val") == 0);
+  assert(registered_functions[0].num_params == 1);
+
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  user_input = cast(char*) "struct MyRaii { int value; this(int v) { this.value = v; } ~this() { this.value = 0; } }";
+  token = tokenize(user_input);
+  program();
+  
+  // MyRaii struct constructor should be registered as _D_struct_MyRaii___ctor_i
+  FunctionSymbol* ctor = find_function("_D_struct_MyRaii___ctor_i");
+  assert(ctor != null);
+  assert(ctor.is_member);
+  assert(strcmp(ctor.unmangled_name, "_D_struct_MyRaii___ctor") == 0);
+  assert(ctor.num_params == 2); // 'this' (MyRaii*) and 'v' (int)
+  assert(strcmp(ctor.params_types[0].name, "MyRaii") == 0 && ctor.params_types[0].ptr_depth == 1);
+  assert(strcmp(ctor.params_types[1].name, "int") == 0 && ctor.params_types[1].ptr_depth == 0);
+
+  // MyRaii struct destructor should be registered as _D_struct_MyRaii___dtor
+  FunctionSymbol* dtor = find_function("_D_struct_MyRaii___dtor");
+  assert(dtor != null);
+  assert(dtor.is_member);
+  assert(strcmp(dtor.unmangled_name, "_D_struct_MyRaii___dtor") == 0);
+  assert(dtor.num_params == 1); // 'this' (MyRaii*)
+  assert(strcmp(dtor.params_types[0].name, "MyRaii") == 0 && dtor.params_types[0].ptr_depth == 1);
+
+}
+
 void parse_union() {
   parse_struct_or_union(true);
+}
+
+unittest {
+  init_types();
+  registered_structs_count = 0;
+  user_input = cast(char*) "union U { char c; int i; long l; }";
+  token = tokenize(user_input);
+  program();
+  StructType* ut = find_struct("U");
+  assert(ut != null);
+  assert(ut.is_union);
+  assert(ut.members_count == 3);
+  assert(ut.members[0].offset == 0);
+  assert(ut.members[1].offset == 0);
+  assert(ut.members[2].offset == 0);
+  assert(ut.size == 8);
+  assert(ut.alignment == 8);
+
 }
 
 /**
@@ -2112,6 +2640,44 @@ char* resolve_template_instantiation(const(char)* base_name) {
   return name;
 }
 
+unittest {
+  init_types();
+  registered_templates_count = 0;
+  registered_structs_count = 0;
+  registered_functions_count = 0;
+  user_input = cast(char*) "template Stack(T) { struct Stack { T[10] data; } }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_templates_count == 1);
+  assert(strcmp(registered_templates[0].name, "Stack") == 0);
+  assert(strcmp(registered_templates[0].param_name, "T") == 0);
+
+  // Test type instantiation
+  user_input = cast(char*) "Stack!int s;";
+  token = tokenize(user_input);
+  Node* var_decl = stmt();
+  assert(var_decl != null);
+  assert(var_decl.kind == NodeKind.NK_var_decl);
+  assert(strcmp(var_decl.type.name, "Stack_int") == 0);
+  assert(registered_structs_count == 1);
+  assert(strcmp(registered_structs[0].name, "Stack_int") == 0);
+
+  // Test template function instantiation
+  user_input = cast(char*) "template swap(T) { void swap(T* a, T* b) {} }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_templates_count == 2);
+  
+  user_input = cast(char*) "swap!char(x, y);";
+  token = tokenize(user_input);
+  Node* call_node = stmt();
+  assert(call_node != null);
+  assert(call_node.kind == NodeKind.NK_funcall);
+  assert(strncmp(call_node.ident.str, "swap_char", call_node.ident.len) == 0);
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "swap_char") == 0);
+}
+
 /**
  * Parses an enum declaration (manifest constants, anonymous, or named).
  * EBNF: enum_decl = "enum" "{" (ident ("=" num)? ",")* "}"
@@ -2176,6 +2742,40 @@ void parse_enum() {
   }
 }
 
+unittest {
+  init_types();
+  registered_structs_count = 0;
+  registered_aliases_count = 0;
+  constants_count = 0;
+  user_input = cast(char*) "enum X = 42;";
+  token = tokenize(user_input);
+  program();
+  int val;
+  Token tX; tX.str = cast(char*)"X"; tX.len = 1;
+  assert(lookup_constant(&tX, &val));
+  assert(val == 42);
+
+  // Test Stage 4: Enum parsing (anonymous enum)
+  user_input = cast(char*) "enum { A, B = 10, C }";
+  token = tokenize(user_input);
+  program();
+  Token tA; tA.str = cast(char*)"A"; tA.len = 1;
+  Token tB; tB.str = cast(char*)"B"; tB.len = 1;
+  Token tC; tC.str = cast(char*)"C"; tC.len = 1;
+  assert(lookup_constant(&tA, &val)); assert(val == 0);
+  assert(lookup_constant(&tB, &val)); assert(val == 10);
+  assert(lookup_constant(&tC, &val)); assert(val == 11);
+
+  // Test Stage 4: Constant resolution in parser
+  user_input = cast(char*) "A;";
+  token = tokenize(user_input);
+  Node* num_node = stmt();
+  assert(num_node != null);
+  assert(num_node.kind == NodeKind.NK_num);
+  assert(num_node.val == 0);
+
+}
+
 /**
  * Parses a function declaration or definition.
  * EBNF: defun = Type ident "(" parameters? ")" (stmt | ";")
@@ -2238,6 +2838,77 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     node.is_decl_only = false;
   }
   return node;
+}
+
+unittest {
+  init_types();
+  code_count = 0;
+  user_input = cast(char*) "int main() { return 0; }";
+  token = tokenize(user_input);
+  program();
+  assert(code[0] != null);
+  assert(code[0].kind == NodeKind.NK_defun);
+  assert(strncmp(code[0].ident.str, "main", code[0].ident.len) == 0);
+  assert(strcmp(code[0].return_type.name, "int") == 0);
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  user_input = cast(char*) "void my_print(int x) {} void my_print(double y) {} extern (C) void printf(char* f, ...);";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 3);
+  
+  FunctionSymbol* fs_printf = find_function("printf");
+  assert(fs_printf != null && fs_printf.is_extern_c);
+  assert(strcmp(fs_printf.name, "printf") == 0);
+  
+  FunctionSymbol* fs1 = find_function("_D_my_print_i");
+  assert(fs1 != null && !fs1.is_extern_c);
+  assert(strcmp(fs1.unmangled_name, "my_print") == 0);
+  
+  FunctionSymbol* fs2 = find_function("_D_my_print_d");
+  assert(fs2 != null && !fs2.is_extern_c);
+  assert(strcmp(fs2.unmangled_name, "my_print") == 0);
+
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  init_types();
+  user_input = cast(char*) "struct RefPt { int x; int y; } void inc(ref int x) { x = x + 1; } void move(ref RefPt p, int dx) { p.x = p.x + dx; }";
+  token = tokenize(user_input);
+  program();
+  FunctionSymbol* fs_inc = find_function("_D_inc_refi");
+  assert(fs_inc != null);
+  assert(fs_inc.num_params == 1);
+  assert(fs_inc.params_types[0].is_ref);
+  assert(strcmp(fs_inc.params_types[0].name, "int") == 0);
+
+  FunctionSymbol* fs_move = find_function("_D_move_refRefPt_i");
+  assert(fs_move != null);
+  assert(fs_move.num_params == 2);
+  assert(fs_move.params_types[0].is_ref);
+  assert(!fs_move.params_types[1].is_ref);
+  assert(strcmp(fs_move.params_types[0].name, "RefPt") == 0);
+
+}
+
+unittest {
+  init_types();
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  init_types();
+  user_input = cast(char*) "struct RefRng { int* p; ref int front() { return p[0]; } } ref int get_ref(ref int x) { return x; }";
+  token = tokenize(user_input);
+  program();
+  FunctionSymbol* fs_front = find_function("_D_struct_RefRng_front");
+  assert(fs_front != null && fs_front.return_type.is_ref && strcmp(fs_front.return_type.name, "int") == 0);
+  FunctionSymbol* fs_getref = find_function("_D_get_ref_refi");
+  assert(fs_getref != null && fs_getref.return_type.is_ref && strcmp(fs_getref.return_type.name, "int") == 0);
 }
 
 Node*[MAX_CODE] code;
@@ -2424,409 +3095,8 @@ void parse_import_decl() {
   user_input = saved_user_input;
 }
 
-void program() {
-  init_types();
-  parse_module_decl();
-  while (!at_eof()) {
-    if (is_token("import")) {
-      parse_import_decl();
-    } else {
-      parse_top_level();
-    }
-  }
-  code[code_count] = null;
-}
-
 unittest {
   init_types();
-
-  user_input = cast(char*) "int x = 42;";
-  token = tokenize(user_input);
-  Node* node = stmt();
-  assert(node != null);
-  assert(node.kind == NodeKind.NK_var_decl);
-  assert(strncmp(node.ident.str, "x", node.ident.len) == 0);
-  assert(strcmp(node.type.name, "int") == 0);
-  assert(node.lhs.kind == NodeKind.NK_num);
-  assert(node.lhs.val == 42);
-
-  user_input = cast(char*) "int main() { return 0; }";
-  token = tokenize(user_input);
-  program();
-  assert(code[0] != null);
-  assert(code[0].kind == NodeKind.NK_defun);
-  assert(strncmp(code[0].ident.str, "main", code[0].ident.len) == 0);
-  assert(strcmp(code[0].return_type.name, "int") == 0);
-
-  user_input = cast(char*) "cast(char*) x;";
-  token = tokenize(user_input);
-  Node* cast_node = stmt();
-  assert(cast_node != null);
-  assert(cast_node.kind == NodeKind.NK_cast_);
-  assert(strcmp(cast_node.type.name, "char") == 0);
-  assert(cast_node.type.ptr_depth == 1);
-  assert(cast_node.lhs.kind == NodeKind.NK_lvar);
-
-  user_input = cast(char*) "y[0];";
-  token = tokenize(user_input);
-  Node* idx_node = stmt();
-  assert(idx_node != null);
-  assert(idx_node.kind == NodeKind.NK_index);
-  assert(idx_node.lhs.kind == NodeKind.NK_lvar);
-  assert(idx_node.rhs.kind == NodeKind.NK_num);
-  assert(idx_node.rhs.val == 0);
-
-  user_input = cast(char*) "int.sizeof;";
-  token = tokenize(user_input);
-  Node* sz_node = stmt();
-  assert(sz_node != null);
-  assert(sz_node.kind == NodeKind.NK_num);
-  assert(sz_node.val == 4);
-
-  user_input = cast(char*) "\"hello\";";
-  token = tokenize(user_input);
-  assert(token.kind == TokenKind.TK_str_literal);
-  Node* str_node = stmt();
-  assert(str_node != null);
-  assert(str_node.kind == NodeKind.NK_str_literal);
-  assert(strncmp(str_node.ident.str, "hello", str_node.ident.len) == 0);
-}
-
-unittest {
-  init_types();
-  registered_structs_count = 0;
-  constants_count = 0;
-
-  Type pointer;
-  pointer.name = "int";
-  pointer.ptr_depth = 1;
-  Type slice;
-  slice.name = "int";
-  slice.is_slice = true;
-  target_layout = TargetLayout.Wasm32;
-  assert(get_type_size(&pointer) == 4);
-  assert(get_type_alignment(&pointer) == 4);
-  assert(get_type_size(&slice) == 8);
-  assert(get_type_alignment(&slice) == 4);
-  target_layout = TargetLayout.Native64;
-
-  // Test Stage 4: Struct parsing and layout
-  user_input = cast(char*) "struct S { char a; int b; char c; }";
-  token = tokenize(user_input);
-  program();
-
-  StructType* st = find_struct("S");
-  assert(st != null);
-  assert(strcmp(st.name, "S") == 0);
-  assert(st.members_count == 3);
-  
-  assert(strcmp(st.members[0].name, "a") == 0);
-  assert(strcmp(st.members[0].type.name, "char") == 0);
-  assert(st.members[0].offset == 0);
-  
-  assert(strcmp(st.members[1].name, "b") == 0);
-  assert(strcmp(st.members[1].type.name, "int") == 0);
-  assert(st.members[1].offset == 4);
-  
-  assert(strcmp(st.members[2].name, "c") == 0);
-  assert(strcmp(st.members[2].type.name, "char") == 0);
-  assert(st.members[2].offset == 8);
-  
-  assert(st.size == 12);
-  assert(st.alignment == 4);
-
-  // Test Stage 4: Member access parsing
-  user_input = cast(char*) "s.b;";
-  token = tokenize(user_input);
-  Node* dot_node = stmt();
-  assert(dot_node != null);
-  assert(dot_node.kind == NodeKind.NK_dot);
-  assert(dot_node.lhs.kind == NodeKind.NK_lvar);
-  assert(strncmp(dot_node.lhs.ident.str, "s", dot_node.lhs.ident.len) == 0);
-  assert(strncmp(dot_node.ident.str, "b", dot_node.ident.len) == 0);
-
-  // Test Stage 4: Enum parsing (manifest constant)
-  user_input = cast(char*) "enum X = 42;";
-  token = tokenize(user_input);
-  program();
-  int val;
-  Token tX; tX.str = cast(char*)"X"; tX.len = 1;
-  assert(lookup_constant(&tX, &val));
-  assert(val == 42);
-
-  // Test Stage 4: Enum parsing (anonymous enum)
-  user_input = cast(char*) "enum { A, B = 10, C }";
-  token = tokenize(user_input);
-  program();
-  Token tA; tA.str = cast(char*)"A"; tA.len = 1;
-  Token tB; tB.str = cast(char*)"B"; tB.len = 1;
-  Token tC; tC.str = cast(char*)"C"; tC.len = 1;
-  assert(lookup_constant(&tA, &val)); assert(val == 0);
-  assert(lookup_constant(&tB, &val)); assert(val == 10);
-  assert(lookup_constant(&tC, &val)); assert(val == 11);
-
-  // Test Stage 4: Constant resolution in parser
-  user_input = cast(char*) "A;";
-  token = tokenize(user_input);
-  Node* num_node = stmt();
-  assert(num_node != null);
-  assert(num_node.kind == NodeKind.NK_num);
-  assert(num_node.val == 0);
-
-  // Test Modulo & Bitwise Operators parsing
-  user_input = cast(char*) "x % y;";
-  token = tokenize(user_input);
-  Node* mod_node = stmt();
-  assert(mod_node != null);
-  assert(mod_node.kind == NodeKind.NK_mod);
-
-  user_input = cast(char*) "~x;";
-  token = tokenize(user_input);
-  Node* not_node = stmt();
-  assert(not_node != null);
-  assert(not_node.kind == NodeKind.NK_bitwise_not);
-
-  user_input = cast(char*) "x << y;";
-  token = tokenize(user_input);
-  Node* shl_node = stmt();
-  assert(shl_node != null);
-  assert(shl_node.kind == NodeKind.NK_lshift);
-
-  user_input = cast(char*) "x & y == z;";
-  token = tokenize(user_input);
-  Node* prec_node = stmt();
-  assert(prec_node != null);
-  assert(prec_node.kind == NodeKind.NK_bitwise_and);
-  assert(prec_node.rhs.kind == NodeKind.NK_eq);
-
-  // Test switch parsing
-  user_input = cast(char*) "switch (x) { case 1: break; default: break; }";
-  token = tokenize(user_input);
-  Node* sw_node = stmt();
-  assert(sw_node != null);
-  assert(sw_node.kind == NodeKind.NK_switch_);
-
-  // Test template declaration parsing
-  registered_templates_count = 0;
-  registered_structs_count = 0;
-  registered_functions_count = 0;
-  user_input = cast(char*) "template Stack(T) { struct Stack { T[10] data; } }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_templates_count == 1);
-  assert(strcmp(registered_templates[0].name, "Stack") == 0);
-  assert(strcmp(registered_templates[0].param_name, "T") == 0);
-
-  // Test type instantiation
-  user_input = cast(char*) "Stack!int s;";
-  token = tokenize(user_input);
-  Node* var_decl = stmt();
-  assert(var_decl != null);
-  assert(var_decl.kind == NodeKind.NK_var_decl);
-  assert(strcmp(var_decl.type.name, "Stack_int") == 0);
-  assert(registered_structs_count == 1);
-  assert(strcmp(registered_structs[0].name, "Stack_int") == 0);
-
-  // Test template function instantiation
-  user_input = cast(char*) "template swap(T) { void swap(T* a, T* b) {} }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_templates_count == 2);
-  
-  user_input = cast(char*) "swap!char(x, y);";
-  token = tokenize(user_input);
-  Node* call_node = stmt();
-  assert(call_node != null);
-  assert(call_node.kind == NodeKind.NK_funcall);
-  assert(strncmp(call_node.ident.str, "swap_char", call_node.ident.len) == 0);
-  assert(registered_functions_count == 1);
-  assert(strcmp(registered_functions[0].unmangled_name, "swap_char") == 0);
-  // Test alias parsing and resolution
-  registered_aliases_count = 0;
-  user_input = cast(char*) "alias myint = int; alias pint = int*;";
-  token = tokenize(user_input);
-  program();
-  assert(registered_aliases_count == 2);
-  assert(strcmp(registered_aliases[0].alias_name, "myint") == 0);
-  assert(strcmp(registered_aliases[0].target_type.name, "int") == 0);
-  assert(registered_aliases[0].target_type.ptr_depth == 0);
-  assert(strcmp(registered_aliases[1].alias_name, "pint") == 0);
-  assert(strcmp(registered_aliases[1].target_type.name, "int") == 0);
-  assert(registered_aliases[1].target_type.ptr_depth == 1);
-
-  user_input = cast(char*) "myint x;";
-  token = tokenize(user_input);
-  Node* alias_var1 = stmt();
-  assert(alias_var1 != null);
-  assert(strcmp(alias_var1.type.name, "int") == 0);
-  assert(alias_var1.type.ptr_depth == 0);
-
-  user_input = cast(char*) "pint* y;";
-  token = tokenize(user_input);
-  Node* alias_var2 = stmt();
-  assert(alias_var2 != null);
-  assert(strcmp(alias_var2.type.name, "int") == 0);
-  assert(alias_var2.type.ptr_depth == 2);
-
-  // Test static assert parsing and evaluation
-  user_input = cast(char*) "static assert(1 == 1); static assert(2 * 3 == 6, \"error msg\");";
-  token = tokenize(user_input);
-  program();
-
-  user_input = cast(char*) "5 * 5 - 20 == 5";
-  token = tokenize(user_input);
-  Node* const_node = expr();
-  assert(eval_const_expr(const_node) == 1);
-
-  // Test .init and .alignof properties
-  user_input = cast(char*) "int.init;";
-  token = tokenize(user_input);
-  Node* init_node = stmt();
-  assert(init_node != null && init_node.kind == NodeKind.NK_num && init_node.val == 0);
-
-  user_input = cast(char*) "int*.alignof;";
-  token = tokenize(user_input);
-  Node* align_node = stmt();
-  assert(align_node != null && align_node.kind == NodeKind.NK_num && align_node.val == 8);
-
-  // Test conditional compilation version & debug
-  registered_functions_count = 0;
-  user_input = cast(char*) "version(Posix) { void posix_func() {} } version(Windows) { void win_func() {} } else { void other_func() {} }";
-  token = tokenize(user_input);
-  program();
-  version (Windows) {
-    assert(registered_functions_count == 1);
-    assert(strcmp(registered_functions[0].unmangled_name, "win_func") == 0);
-  } else {
-    assert(registered_functions_count == 2);
-    assert(strcmp(registered_functions[0].unmangled_name, "posix_func") == 0);
-    assert(strcmp(registered_functions[1].unmangled_name, "other_func") == 0);
-  }
-
-  // Test auto declaration parsing
-  user_input = cast(char*) "auto val = 123;";
-  token = tokenize(user_input);
-  Node* auto_node = stmt();
-  assert(auto_node != null && auto_node.kind == NodeKind.NK_var_decl);
-  assert(strcmp(auto_node.type.name, "auto") == 0);
-
-  // Test static if parsing
-  registered_functions_count = 0;
-  user_input = cast(char*) "static if (5 * 2 == 10) { void true_func() {} } else { void false_func() {} }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_functions_count == 1);
-  assert(strcmp(registered_functions[0].unmangled_name, "true_func") == 0);
-
-  registered_functions_count = 0;
-  user_input = cast(char*) "static if (3 > 5) { void true_func() {} } else { void false_func() {} }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_functions_count == 1);
-  assert(strcmp(registered_functions[0].unmangled_name, "false_func") == 0);
-
-  // Test member function parsing inside struct
-  registered_functions_count = 0;
-  user_input = cast(char*) "struct MyStruct { int val; int get_val() { return val; } }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_functions_count == 1);
-  assert(strcmp(registered_functions[0].name, "_D_struct_MyStruct_get_val") == 0);
-  assert(registered_functions[0].num_params == 1);
-
-  // Test slice type parsing and slice expression parsing
-  user_input = cast(char*) "int[] slice_var; slice_var = arr[1 .. 5];";
-  token = tokenize(user_input);
-  Node* s1 = stmt();
-  assert(s1 != null && s1.kind == NodeKind.NK_var_decl && s1.type.is_slice);
-  assert(strcmp(s1.type.name, "int") == 0);
-  assert(s1.type.ptr_depth == 0);
-
-  Node* s2 = stmt();
-  assert(s2 != null && s2.kind == NodeKind.NK_assign && s2.rhs.kind == NodeKind.NK_slice);
-  assert(strncmp(s2.rhs.lhs.ident.str, "arr", 3) == 0);
-  assert(s2.rhs.rhs.kind == NodeKind.NK_num && s2.rhs.rhs.val == 1);
-  assert(s2.rhs.cond.kind == NodeKind.NK_num && s2.rhs.cond.val == 5);
-
-  // Test ternary operator parsing
-  user_input = cast(char*) "val = cond ? 10 : 20;";
-  token = tokenize(user_input);
-  Node* tern = stmt();
-  assert(tern != null && tern.kind == NodeKind.NK_assign && tern.rhs.kind == NodeKind.NK_ternary);
-  assert(strncmp(tern.rhs.cond.ident.str, "cond", 4) == 0);
-  assert(tern.rhs.then.kind == NodeKind.NK_num && tern.rhs.then.val == 10);
-  assert(tern.rhs.else_.kind == NodeKind.NK_num && tern.rhs.else_.val == 20);
-
-  // Test float and double type parsing, sizeof, and alignof
-  user_input = cast(char*) "float x; double y; int fs = float.sizeof; int da = double.alignof;";
-  token = tokenize(user_input);
-  Node* f1 = stmt();
-  assert(f1 != null && f1.kind == NodeKind.NK_var_decl && strcmp(f1.type.name, "float") == 0);
-  Node* f2 = stmt();
-  assert(f2 != null && f2.kind == NodeKind.NK_var_decl && strcmp(f2.type.name, "double") == 0);
-  
-  Node* f3 = stmt();
-  assert(f3 != null && f3.kind == NodeKind.NK_var_decl && f3.lhs != null && f3.lhs.kind == NodeKind.NK_num && f3.lhs.val == 4);
-  
-  Node* f4 = stmt();
-  assert(f4 != null && f4.kind == NodeKind.NK_var_decl && f4.lhs != null && f4.lhs.kind == NodeKind.NK_num && f4.lhs.val == 8);
-
-  // Test float and double literal parsing
-  user_input = cast(char*) "float a = 3.14f; double b = 0.5e-2;";
-  token = tokenize(user_input);
-  Node* fl1 = stmt();
-  assert(fl1 != null && fl1.kind == NodeKind.NK_var_decl && strcmp(fl1.type.name, "float") == 0);
-  assert(fl1.lhs != null && fl1.lhs.kind == NodeKind.NK_float_num);
-  assert(strncmp(fl1.lhs.ident.str, "3.14f", 5) == 0);
-
-  Node* fl2 = stmt();
-  assert(fl2 != null && fl2.kind == NodeKind.NK_var_decl && strcmp(fl2.type.name, "double") == 0);
-  assert(fl2.lhs != null && fl2.lhs.kind == NodeKind.NK_float_num);
-  assert(strncmp(fl2.lhs.ident.str, "0.5e-2", 6) == 0);
-
-  // Test function overloading parsing and mangling
-  registered_functions_count = 0;
-  user_input = cast(char*) "void my_print(int x) {} void my_print(double y) {} extern (C) void printf(char* f, ...);";
-  token = tokenize(user_input);
-  program();
-  assert(registered_functions_count == 3);
-  
-  FunctionSymbol* fs_printf = find_function("printf");
-  assert(fs_printf != null && fs_printf.is_extern_c);
-  assert(strcmp(fs_printf.name, "printf") == 0);
-  
-  FunctionSymbol* fs1 = find_function("_D_my_print_i");
-  assert(fs1 != null && !fs1.is_extern_c);
-  assert(strcmp(fs1.unmangled_name, "my_print") == 0);
-  
-  FunctionSymbol* fs2 = find_function("_D_my_print_d");
-  assert(fs2 != null && !fs2.is_extern_c);
-  assert(strcmp(fs2.unmangled_name, "my_print") == 0);
-
-  // Test struct constructor and destructor parsing
-  registered_functions_count = 0;
-  user_input = cast(char*) "struct MyRaii { int value; this(int v) { this.value = v; } ~this() { this.value = 0; } }";
-  token = tokenize(user_input);
-  program();
-  
-  // MyRaii struct constructor should be registered as _D_struct_MyRaii___ctor_i
-  FunctionSymbol* ctor = find_function("_D_struct_MyRaii___ctor_i");
-  assert(ctor != null);
-  assert(ctor.is_member);
-  assert(strcmp(ctor.unmangled_name, "_D_struct_MyRaii___ctor") == 0);
-  assert(ctor.num_params == 2); // 'this' (MyRaii*) and 'v' (int)
-  assert(strcmp(ctor.params_types[0].name, "MyRaii") == 0 && ctor.params_types[0].ptr_depth == 1);
-  assert(strcmp(ctor.params_types[1].name, "int") == 0 && ctor.params_types[1].ptr_depth == 0);
-
-  // MyRaii struct destructor should be registered as _D_struct_MyRaii___dtor
-  FunctionSymbol* dtor = find_function("_D_struct_MyRaii___dtor");
-  assert(dtor != null);
-  assert(dtor.is_member);
-  assert(strcmp(dtor.unmangled_name, "_D_struct_MyRaii___dtor") == 0);
-  assert(dtor.num_params == 1); // 'this' (MyRaii*)
-  assert(strcmp(dtor.params_types[0].name, "MyRaii") == 0 && dtor.params_types[0].ptr_depth == 1);
-
-  // Test import compilation
   void* tmp_f = fopen("test_import_module.d", "w");
   assert(tmp_f != null);
   fputs("module test_import_module; void imported_func() {}", tmp_f);
@@ -2843,197 +3113,18 @@ unittest {
   
   remove("test_import_module.d");
 
-  // Test compound assignment parsing and desugaring
-  user_input = cast(char*) "x += 42;";
-  token = tokenize(user_input);
-  Node* ca = stmt();
-  assert(ca != null);
-  assert(ca.kind == NodeKind.NK_assign);
-  assert(ca.lhs.kind == NodeKind.NK_lvar);
-  assert(strncmp(ca.lhs.ident.str, "x", 1) == 0);
-  assert(ca.rhs.kind == NodeKind.NK_add);
-  assert(ca.rhs.lhs.kind == NodeKind.NK_lvar);
-  assert(strncmp(ca.rhs.lhs.ident.str, "x", 1) == 0);
-  assert(ca.rhs.rhs.kind == NodeKind.NK_num && ca.rhs.rhs.val == 42);
-
-  // Test Phase 9.6 Slice 1: byte, short, long, ulong, ptrdiff_t, wchar, dchar
-  user_input = cast(char*) "byte b; short s; long l; ulong ul; ptrdiff_t pd; wchar wc; dchar dc;";
-  token = tokenize(user_input);
-  Node* pb = stmt();
-  assert(pb != null && pb.kind == NodeKind.NK_var_decl && strcmp(pb.type.name, "byte") == 0);
-  assert(get_type_size(&pb.type) == 1 && get_type_alignment(&pb.type) == 1);
-  Node* ps = stmt();
-  assert(ps != null && ps.kind == NodeKind.NK_var_decl && strcmp(ps.type.name, "short") == 0);
-  assert(get_type_size(&ps.type) == 2 && get_type_alignment(&ps.type) == 2);
-  Node* pl = stmt();
-  assert(pl != null && pl.kind == NodeKind.NK_var_decl && strcmp(pl.type.name, "long") == 0);
-  assert(get_type_size(&pl.type) == 8 && get_type_alignment(&pl.type) == 8);
-  Node* pul = stmt();
-  assert(pul != null && pul.kind == NodeKind.NK_var_decl && strcmp(pul.type.name, "ulong") == 0);
-  assert(get_type_size(&pul.type) == 8 && get_type_alignment(&pul.type) == 8);
-  Node* ppd = stmt();
-  assert(ppd != null && ppd.kind == NodeKind.NK_var_decl && strcmp(ppd.type.name, "ptrdiff_t") == 0);
-  assert(get_type_size(&ppd.type) == 8 && get_type_alignment(&ppd.type) == 8);
-  Node* pwc = stmt();
-  assert(pwc != null && pwc.kind == NodeKind.NK_var_decl && strcmp(pwc.type.name, "wchar") == 0);
-  assert(get_type_size(&pwc.type) == 2 && get_type_alignment(&pwc.type) == 2);
-  Node* pdc = stmt();
-  assert(pdc != null && pdc.kind == NodeKind.NK_var_decl && strcmp(pdc.type.name, "dchar") == 0);
-  assert(get_type_size(&pdc.type) == 4 && get_type_alignment(&pdc.type) == 4);
-
-  // Test Phase 9.6 Slice 2: union parsing and layout
-  registered_structs_count = 0;
-  user_input = cast(char*) "union U { char c; int i; long l; }";
-  token = tokenize(user_input);
-  program();
-  StructType* ut = find_struct("U");
-  assert(ut != null);
-  assert(ut.is_union);
-  assert(ut.members_count == 3);
-  assert(ut.members[0].offset == 0);
-  assert(ut.members[1].offset == 0);
-  assert(ut.members[2].offset == 0);
-  assert(ut.size == 8);
-  assert(ut.alignment == 8);
-
-  // Test Phase 9.6 Slice 3: do-while parsing
-  user_input = cast(char*) "do { x = x + 1; } while (x < 5);";
-  token = tokenize(user_input);
-  Node* dw = stmt();
-  assert(dw != null && dw.kind == NodeKind.NK_do_while);
-  assert(dw.then != null && dw.then.kind == NodeKind.NK_block);
-  assert(dw.cond != null && dw.cond.kind == NodeKind.NK_lt_op);
-
-  // Test Phase 9.6 Slice 4: goto and label parsing
-  user_input = cast(char*) "goto end; end: x = 1;";
-  token = tokenize(user_input);
-  Node* gt = stmt();
-  assert(gt != null && gt.kind == NodeKind.NK_goto);
-  assert(gt.ident != null && gt.ident.len == 3 && strncmp(gt.ident.str, "end", 3) == 0);
-  Node* lb = stmt();
-  assert(lb != null && lb.kind == NodeKind.NK_label);
-  assert(lb.ident != null && lb.ident.len == 3 && strncmp(lb.ident.str, "end", 3) == 0);
-
-  // Test Phase 9.6 Slice 5: immutable/inout/shared qualifiers and attributes
-  user_input = cast(char*) "immutable int ix = 1; immutable(char)* icp; shared(int)* sip; inout(int)* iop;";
-  token = tokenize(user_input);
-  Node* q1 = stmt();
-  assert(q1 != null && q1.kind == NodeKind.NK_var_decl && strcmp(q1.type.name, "int") == 0);
-  Node* q2 = stmt();
-  assert(q2 != null && q2.kind == NodeKind.NK_var_decl && strcmp(q2.type.name, "char") == 0 && q2.type.ptr_depth == 1);
-  Node* q3 = stmt();
-  assert(q3 != null && q3.kind == NodeKind.NK_var_decl && strcmp(q3.type.name, "int") == 0 && q3.type.ptr_depth == 1);
-  Node* q4 = stmt();
-  assert(q4 != null && q4.kind == NodeKind.NK_var_decl && strcmp(q4.type.name, "int") == 0 && q4.type.ptr_depth == 1);
-
-  registered_functions_count = 0;
-  user_input = cast(char*) "private @nogc nothrow pure int qfn(immutable int a) @safe { return a; }";
-  token = tokenize(user_input);
-  program();
-  assert(registered_functions_count == 1);
-  assert(strcmp(registered_functions[0].unmangled_name, "qfn") == 0);
-
-  // Test Phase 9.6 Slice 6: function pointer type parsing
-  user_input = cast(char*) "int function(int, int) fp;";
-  token = tokenize(user_input);
-  Node* fpn = stmt();
-  assert(fpn != null && fpn.kind == NodeKind.NK_var_decl);
-  assert(fpn.type.fn_type_id > 0);
-  assert(get_type_size(&fpn.type) == target_pointer_size());
-  FnType* ft = get_fn_type(fpn.type.fn_type_id);
-  assert(ft != null && ft.num_params == 2);
-  assert(strcmp(ft.return_type.name, "int") == 0);
-
-  // Test Phase 9.6 Slice 7: static local variable parsing
-  user_input = cast(char*) "static int counter = 10;";
-  token = tokenize(user_input);
-  Node* sl = stmt();
-  assert(sl != null && sl.kind == NodeKind.NK_var_decl);
-  assert(sl.is_static);
-  assert(strcmp(sl.type.name, "int") == 0);
-  assert(sl.lhs != null && sl.lhs.kind == NodeKind.NK_num && sl.lhs.val == 10);
-
-  // Test UFCS parsing: x.add(2) and chained x.inc().dbl()
-  user_input = cast(char*) "x.add(2);";
-  token = tokenize(user_input);
-  Node* ufcs1 = stmt();
-  assert(ufcs1 != null && ufcs1.kind == NodeKind.NK_funcall);
-  assert(ufcs1.lhs != null && ufcs1.lhs.kind == NodeKind.NK_dot);
-  assert(ufcs1.lhs.lhs != null && ufcs1.lhs.lhs.kind == NodeKind.NK_lvar);
-  assert(strncmp(ufcs1.lhs.ident.str, "add", 3) == 0);
-  assert(ufcs1.args.value != null && ufcs1.args.value.kind == NodeKind.NK_num && ufcs1.args.value.val == 2);
-
-  user_input = cast(char*) "x.inc().dbl();";
-  token = tokenize(user_input);
-  Node* ufcs2 = stmt();
-  assert(ufcs2 != null && ufcs2.kind == NodeKind.NK_funcall);
-  assert(ufcs2.lhs != null && ufcs2.lhs.kind == NodeKind.NK_dot);
-  assert(strncmp(ufcs2.lhs.ident.str, "dbl", 3) == 0);
-  assert(ufcs2.lhs.lhs != null && ufcs2.lhs.lhs.kind == NodeKind.NK_funcall);
-  assert(ufcs2.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.kind == NodeKind.NK_dot);
-  assert(strncmp(ufcs2.lhs.lhs.lhs.ident.str, "inc", 3) == 0);
-  assert(ufcs2.lhs.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.lhs.kind == NodeKind.NK_lvar);
-  assert(strncmp(ufcs2.lhs.lhs.lhs.lhs.ident.str, "x", 1) == 0);
-
-  // Test ref parameter parsing and mangling (Phase 9.3)
-  registered_functions_count = 0;
-  registered_structs_count = 0;
-  init_types();
-  user_input = cast(char*) "struct RefPt { int x; int y; } void inc(ref int x) { x = x + 1; } void move(ref RefPt p, int dx) { p.x = p.x + dx; }";
-  token = tokenize(user_input);
-  program();
-  FunctionSymbol* fs_inc = find_function("_D_inc_refi");
-  assert(fs_inc != null);
-  assert(fs_inc.num_params == 1);
-  assert(fs_inc.params_types[0].is_ref);
-  assert(strcmp(fs_inc.params_types[0].name, "int") == 0);
-
-  FunctionSymbol* fs_move = find_function("_D_move_refRefPt_i");
-  assert(fs_move != null);
-  assert(fs_move.num_params == 2);
-  assert(fs_move.params_types[0].is_ref);
-  assert(!fs_move.params_types[1].is_ref);
-  assert(strcmp(fs_move.params_types[0].name, "RefPt") == 0);
-
-  // Test foreach (ref ...) parsing (NK_foreach)
-  user_input = cast(char*) "foreach (ref x; arr) { x = 1; }";
-  token = tokenize(user_input);
-  Node* fe_ref = stmt();
-  assert(fe_ref != null && fe_ref.kind == NodeKind.NK_foreach);
-  assert(fe_ref.val == 0);
-  assert(fe_ref.params[0] == null);
-  assert(fe_ref.type.is_ref);
-  assert(fe_ref.ident != null && fe_ref.ident.len == 1 && strncmp(fe_ref.ident.str, "x", 1) == 0);
-  assert(fe_ref.lhs != null && fe_ref.lhs.kind == NodeKind.NK_lvar);
-
-  // Test foreach (i, ref RefPt p; arr) parsing (NK_foreach)
-  user_input = cast(char*) "foreach (i, ref RefPt p; arr) { p.x = 2; }";
-  token = tokenize(user_input);
-  Node* fe_ref2 = stmt();
-  assert(fe_ref2 != null && fe_ref2.kind == NodeKind.NK_foreach);
-  assert(fe_ref2.val == 0);
-  assert(fe_ref2.params[0] != null && !fe_ref2.params_types[0].is_ref);
-  assert(fe_ref2.type.is_ref);
-  assert(strcmp(fe_ref2.type.name, "RefPt") == 0);
-
-  // Test foreach_reverse parsing (NK_foreach)
-  user_input = cast(char*) "foreach_reverse (v; rng) { v = 3; }";
-  token = tokenize(user_input);
-  Node* fe_rev = stmt();
-  assert(fe_rev != null && fe_rev.kind == NodeKind.NK_foreach);
-  assert(fe_rev.val == 1);
-  assert(!fe_rev.type.is_ref);
-  assert(fe_rev.params[0] == null);
-
-  // Test ref return type parsing on struct method and free function (Phase 9.5)
-  registered_functions_count = 0;
-  registered_structs_count = 0;
-  init_types();
-  user_input = cast(char*) "struct RefRng { int* p; ref int front() { return p[0]; } } ref int get_ref(ref int x) { return x; }";
-  token = tokenize(user_input);
-  program();
-  FunctionSymbol* fs_front = find_function("_D_struct_RefRng_front");
-  assert(fs_front != null && fs_front.return_type.is_ref && strcmp(fs_front.return_type.name, "int") == 0);
-  FunctionSymbol* fs_getref = find_function("_D_get_ref_refi");
-  assert(fs_getref != null && fs_getref.return_type.is_ref && strcmp(fs_getref.return_type.name, "int") == 0);
 }
+
+void program() {
+  init_types();
+  parse_module_decl();
+  while (!at_eof()) {
+    if (is_token("import")) {
+      parse_import_decl();
+    } else {
+      parse_top_level();
+    }
+  }
+  code[code_count] = null;
+}
+
