@@ -106,6 +106,37 @@ char qbe_address_type() {
   return target_layout == TargetLayout.Wasm32 ? 'w' : 'l';
 }
 
+bool is_64bit_int_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0) return false;
+  if (strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return true;
+  if ((strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) && target_pointer_size() == 8) return true;
+  return false;
+}
+
+bool is_unsigned_type(Type* t) {
+  if (!t || !t.name) return false;
+  if (t.ptr_depth > 0) return true;
+  return strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "ushort") == 0 ||
+         strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 ||
+         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "char") == 0 ||
+         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "dchar") == 0 ||
+         strcmp(t.name, "bool") == 0;
+}
+
+bool is_unsigned_arith_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0) return false;
+  return strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 ||
+         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "dchar") == 0;
+}
+
+char qbe_type_for_type(Type* t) {
+  if (t.is_ref || t.ptr_depth > 0) return qbe_address_type();
+  if (strcmp(t.name, "float") == 0) return 's';
+  if (strcmp(t.name, "double") == 0) return 'd';
+  if (is_64bit_int_type(t)) return 'l';
+  return 'w';
+}
+
 struct LoopLabels {
   char type; // 'w' or 'f'
   int id;
@@ -513,9 +544,15 @@ FunctionSymbol* resolve_overload(const(char)* base_name, int* args_regs, int num
         if (arg_type == 's') param_score = 0;
         else if (arg_type == 'd') param_score = 1;
         else if (arg_type == 'w' || arg_type == 'l') param_score = 2;
-      } else if (strcmp(t.name, "int") == 0) {
+      } else if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0 ||
+                 strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0 ||
+                 strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) {
         if (arg_type == 'w') param_score = 0;
         else if (arg_type == 'l') param_score = 1;
+        else if (arg_type == 's' || arg_type == 'd') param_score = 2;
+      } else if (is_64bit_int_type(t)) {
+        if (arg_type == 'l') param_score = 0;
+        else if (arg_type == 'w') param_score = 1;
         else if (arg_type == 's' || arg_type == 'd') param_score = 2;
       } else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0) {
         if (arg_type == 'w' || arg_type == 'l') param_score = 0;
@@ -650,22 +687,43 @@ int gen_binop(Node* node, const char* binop) {
       r = cast_res;
     }
   } else if (qbe_type == 'l') {
+    Type lt_d; get_expr_type(node.lhs, &lt_d);
+    Type rt_d; get_expr_type(node.rhs, &rt_d);
     if (l_type == 'w') {
       int cast_res = next_reg();
-      printf("  %%t%d =l extsw %%t%d\n", cast_res, l);
+      if (is_unsigned_arith_type(&lt_d)) {
+        printf("  %%t%d =l extuw %%t%d\n", cast_res, l);
+      } else {
+        printf("  %%t%d =l extsw %%t%d\n", cast_res, l);
+      }
       set_reg_type(cast_res, 'l');
       l = cast_res;
     }
     if (r_type == 'w') {
       int cast_res = next_reg();
-      printf("  %%t%d =l extsw %%t%d\n", cast_res, r);
+      if (is_unsigned_arith_type(&rt_d)) {
+        printf("  %%t%d =l extuw %%t%d\n", cast_res, r);
+      } else {
+        printf("  %%t%d =l extsw %%t%d\n", cast_res, r);
+      }
       set_reg_type(cast_res, 'l');
       r = cast_res;
     }
   }
   
+  const(char)* actual_op = binop;
+  if (qbe_type == 'w' || qbe_type == 'l') {
+    Type lt_u; get_expr_type(node.lhs, &lt_u);
+    Type rt_u; get_expr_type(node.rhs, &rt_u);
+    if (is_unsigned_arith_type(&lt_u) || is_unsigned_arith_type(&rt_u)) {
+      if (strcmp(binop, "div") == 0) actual_op = "udiv";
+      else if (strcmp(binop, "rem") == 0) actual_op = "urem";
+      else if (strcmp(binop, "sar") == 0) actual_op = "shr";
+    }
+  }
+  
   int res = next_reg();
-  printf("  %%t%d =%c %s %%t%d, %%t%d\n", res, qbe_type, binop, l, r);
+  printf("  %%t%d =%c %s %%t%d, %%t%d\n", res, qbe_type, actual_op, l, r);
   set_reg_type(res, qbe_type);
   return res;
 }
@@ -683,16 +741,28 @@ int gen_comparison(Node* node, const char* op) {
   else if (l_type == 's' || r_type == 's') comp_type = 's';
   else if (l_type == 'l' || r_type == 'l') comp_type = 'l';
   
+  Type lt_cmp; get_expr_type(node.lhs, &lt_cmp);
+  Type rt_cmp; get_expr_type(node.rhs, &rt_cmp);
+  bool is_unsigned_cmp = is_unsigned_arith_type(&lt_cmp) || is_unsigned_arith_type(&rt_cmp);
+
   if (comp_type == 'l') {
     if (l_type == 'w') {
       int ext_res = next_reg();
-      printf("  %%t%d =l extsw %%t%d\n", ext_res, l);
+      if (is_unsigned_arith_type(&lt_cmp)) {
+        printf("  %%t%d =l extuw %%t%d\n", ext_res, l);
+      } else {
+        printf("  %%t%d =l extsw %%t%d\n", ext_res, l);
+      }
       set_reg_type(ext_res, 'l');
       l = ext_res;
     }
     if (r_type == 'w') {
       int ext_res = next_reg();
-      printf("  %%t%d =l extsw %%t%d\n", ext_res, r);
+      if (is_unsigned_arith_type(&rt_cmp)) {
+        printf("  %%t%d =l extuw %%t%d\n", ext_res, r);
+      } else {
+        printf("  %%t%d =l extsw %%t%d\n", ext_res, r);
+      }
       set_reg_type(ext_res, 'l');
       r = ext_res;
     }
@@ -769,12 +839,16 @@ int gen_comparison(Node* node, const char* op) {
   } else if (comp_type == 'l') {
     if (strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0) {
       printf("  %%t%d =w c%sl %%t%d, %%t%d\n", res, op, l, r);
+    } else if (is_unsigned_cmp) {
+      printf("  %%t%d =w cu%sl %%t%d, %%t%d\n", res, op, l, r);
     } else {
       printf("  %%t%d =w cs%sl %%t%d, %%t%d\n", res, op, l, r);
     }
   } else {
     if (strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0) {
       printf("  %%t%d =w c%sw %%t%d, %%t%d\n", res, op, l, r);
+    } else if (is_unsigned_cmp) {
+      printf("  %%t%d =w cu%sw %%t%d, %%t%d\n", res, op, l, r);
     } else {
       printf("  %%t%d =w cs%sw %%t%d, %%t%d\n", res, op, l, r);
     }
@@ -826,9 +900,40 @@ void get_expr_type(Node* node, Type* out_type) {
       out_type.array_dims = 0;
       return;
     }
+    if (node.lhs != null) {
+      if (node.lhs.kind == NodeKind.NK_dot && node.lhs.ident != null) {
+        Type lt;
+        get_expr_type(node.lhs.lhs, &lt);
+        if (lt.name) {
+          char[256] mangled;
+          snprintf(&mangled[0], 256, "_D_struct_%s_%.*s", lt.name, node.lhs.ident.len, node.lhs.ident.str);
+          for (int i = 0; i < registered_functions_count; i++) {
+            if (strcmp(registered_functions[i].unmangled_name, &mangled[0]) == 0 ||
+                strcmp(registered_functions[i].name, &mangled[0]) == 0) {
+              *out_type = registered_functions[i].return_type;
+              return;
+            }
+          }
+        }
+      }
+      *out_type = t;
+      return;
+    }
+    if (!node.ident) {
+      *out_type = t;
+      return;
+    }
     char* name = cast(char*) calloc(1, node.ident.len + 1);
     memcpy(name, node.ident.str, node.ident.len);
     FunctionSymbol* fs = find_function(name);
+    if (!fs) {
+      for (int i = 0; i < registered_functions_count; i++) {
+        if (strcmp(registered_functions[i].unmangled_name, name) == 0) {
+          fs = &registered_functions[i];
+          break;
+        }
+      }
+    }
     if (fs) {
       *out_type = fs.return_type;
       return;
@@ -956,7 +1061,11 @@ void get_expr_type(Node* node, Type* out_type) {
     *out_type = t;
     return;
   }
-  if (node.kind == NodeKind.NK_add || node.kind == NodeKind.NK_sub) {
+  if (node.kind == NodeKind.NK_add || node.kind == NodeKind.NK_sub ||
+      node.kind == NodeKind.NK_mul || node.kind == NodeKind.NK_div ||
+      node.kind == NodeKind.NK_mod || node.kind == NodeKind.NK_bitwise_and ||
+      node.kind == NodeKind.NK_bitwise_or || node.kind == NodeKind.NK_bitwise_xor ||
+      node.kind == NodeKind.NK_lshift || node.kind == NodeKind.NK_rshift) {
     Type lt;
     get_expr_type(node.lhs, &lt);
     Type rt;
@@ -968,6 +1077,24 @@ void get_expr_type(Node* node, Type* out_type) {
     if (rt.ptr_depth > 0) {
       *out_type = rt;
       return;
+    }
+    if (strcmp(lt.name, "double") == 0 || strcmp(rt.name, "double") == 0) {
+      t.name = "double"; *out_type = t; return;
+    }
+    if (strcmp(lt.name, "float") == 0 || strcmp(rt.name, "float") == 0) {
+      t.name = "float"; *out_type = t; return;
+    }
+    if (strcmp(lt.name, "ulong") == 0 || strcmp(rt.name, "ulong") == 0 ||
+        strcmp(lt.name, "size_t") == 0 || strcmp(rt.name, "size_t") == 0) {
+      t.name = "ulong"; *out_type = t; return;
+    }
+    if (strcmp(lt.name, "long") == 0 || strcmp(rt.name, "long") == 0 ||
+        strcmp(lt.name, "ptrdiff_t") == 0 || strcmp(rt.name, "ptrdiff_t") == 0) {
+      t.name = "long"; *out_type = t; return;
+    }
+    if (strcmp(lt.name, "uint") == 0 || strcmp(rt.name, "uint") == 0 ||
+        strcmp(lt.name, "dchar") == 0 || strcmp(rt.name, "dchar") == 0) {
+      t.name = "uint"; *out_type = t; return;
     }
     *out_type = lt;
     return;
@@ -1164,11 +1291,22 @@ int emit_load(int addr_reg, Type* t) {
   } else if (strcmp(t.name, "double") == 0) {
     printf("  %%t%d =d loadd %%t%d\n", ret, addr_reg);
     set_reg_type(ret, 'd');
+  } else if (is_64bit_int_type(t)) {
+    printf("  %%t%d =l loadl %%t%d\n", ret, addr_reg);
+    set_reg_type(ret, 'l');
   } else if (size == 1) {
-    printf("  %%t%d =w loadub %%t%d\n", ret, addr_reg);
+    if (strcmp(t.name, "byte") == 0) {
+      printf("  %%t%d =w loadsb %%t%d\n", ret, addr_reg);
+    } else {
+      printf("  %%t%d =w loadub %%t%d\n", ret, addr_reg);
+    }
     set_reg_type(ret, 'w');
   } else if (size == 2) {
-    printf("  %%t%d =w loaduh %%t%d\n", ret, addr_reg);
+    if (strcmp(t.name, "short") == 0) {
+      printf("  %%t%d =w loadsh %%t%d\n", ret, addr_reg);
+    } else {
+      printf("  %%t%d =w loaduh %%t%d\n", ret, addr_reg);
+    }
     set_reg_type(ret, 'w');
   } else if (size == 4) {
     printf("  %%t%d =w loadw %%t%d\n", ret, addr_reg);
@@ -1205,12 +1343,30 @@ void emit_store(int val_reg, int addr_reg, Type* t) {
     printf("  stores %%t%d, %%t%d\n", val_reg, addr_reg);
   } else if (strcmp(t.name, "double") == 0) {
     printf("  stored %%t%d, %%t%d\n", val_reg, addr_reg);
-  } else if (size == 1) {
-    printf("  storeb %%t%d, %%t%d\n", val_reg, addr_reg);
-  } else if (size == 2) {
-    printf("  storeh %%t%d, %%t%d\n", val_reg, addr_reg);
-  } else if (size == 4) {
-    printf("  storew %%t%d, %%t%d\n", val_reg, addr_reg);
+  } else if (is_64bit_int_type(t)) {
+    char val_type = get_reg_type(val_reg);
+    if (val_type == 'w') {
+      int ext_res = next_reg();
+      printf("  %%t%d =l extsw %%t%d\n", ext_res, val_reg);
+      set_reg_type(ext_res, 'l');
+      val_reg = ext_res;
+    }
+    printf("  storel %%t%d, %%t%d\n", val_reg, addr_reg);
+  } else if (size == 1 || size == 2 || size == 4) {
+    char val_type = get_reg_type(val_reg);
+    if (val_type == 'l') {
+      int trunc_res = next_reg();
+      printf("  %%t%d =w copy %%t%d\n", trunc_res, val_reg);
+      set_reg_type(trunc_res, 'w');
+      val_reg = trunc_res;
+    }
+    if (size == 1) {
+      printf("  storeb %%t%d, %%t%d\n", val_reg, addr_reg);
+    } else if (size == 2) {
+      printf("  storeh %%t%d, %%t%d\n", val_reg, addr_reg);
+    } else {
+      printf("  storew %%t%d, %%t%d\n", val_reg, addr_reg);
+    }
   } else {
     error("cannot store struct value directly");
   }
@@ -1559,15 +1715,21 @@ int gen(Node* node) {
       int size = get_type_size(&node.type);
       printf("data $%.*s = ", node.ident.len, node.ident.str);
       if (node.lhs) {
-        if (node.lhs.kind == NodeKind.NK_num) {
+        if (node.lhs.kind == NodeKind.NK_num ||
+            (node.lhs.kind == NodeKind.NK_sub && node.lhs.lhs && node.lhs.rhs &&
+             node.lhs.lhs.kind == NodeKind.NK_num && node.lhs.rhs.kind == NodeKind.NK_num)) {
+          int init_val = (node.lhs.kind == NodeKind.NK_num) ? node.lhs.val : (node.lhs.lhs.val - node.lhs.rhs.val);
           char c = 'w';
           if (node.type.ptr_depth > 0) {
+            c = qbe_address_type();
+          } else if (is_64bit_int_type(&node.type)) {
             c = 'l';
-          }
-          if (strcmp(node.type.name, "char") == 0 || strcmp(node.type.name, "bool") == 0) {
+          } else if (size == 1) {
             c = 'b';
+          } else if (size == 2) {
+            c = 'h';
           }
-          printf("{ %c %d }\n", c, node.lhs.val);
+          printf("{ %c %d }\n", c, init_val);
         } else if (node.lhs.kind == NodeKind.NK_float_num) {
           char c = (strcmp(node.type.name, "float") == 0) ? 's' : 'd';
           int lit_len = node.lhs.ident.len;
@@ -1593,21 +1755,28 @@ int gen(Node* node) {
     }
   if (node.kind == NodeKind.NK_cast_) {
       int lhs = gen(node.lhs);
-      char tgt_char = 'w';
-      if (node.type.ptr_depth > 0) {
-        tgt_char = qbe_address_type();
-      } else if (strcmp(node.type.name, "float") == 0) {
-        tgt_char = 's';
-      } else if (strcmp(node.type.name, "double") == 0) {
-        tgt_char = 'd';
-      }
+      char tgt_char = qbe_type_for_type(&node.type);
       char src_char = get_reg_type(lhs);
       if (src_char != 'w' && src_char != 'l' && src_char != 's' && src_char != 'd') {
         src_char = 'w';
       }
       int res = next_reg();
       if (tgt_char == src_char) {
-        printf("  %%t%d =%c copy %%t%d\n", res, tgt_char, lhs);
+        if (tgt_char == 'w' && node.type.ptr_depth == 0) {
+          if (strcmp(node.type.name, "byte") == 0) {
+            printf("  %%t%d =w extsb %%t%d\n", res, lhs);
+          } else if (strcmp(node.type.name, "ubyte") == 0 || strcmp(node.type.name, "char") == 0) {
+            printf("  %%t%d =w extub %%t%d\n", res, lhs);
+          } else if (strcmp(node.type.name, "short") == 0) {
+            printf("  %%t%d =w extsh %%t%d\n", res, lhs);
+          } else if (strcmp(node.type.name, "ushort") == 0 || strcmp(node.type.name, "wchar") == 0) {
+            printf("  %%t%d =w extuh %%t%d\n", res, lhs);
+          } else {
+            printf("  %%t%d =%c copy %%t%d\n", res, tgt_char, lhs);
+          }
+        } else {
+          printf("  %%t%d =%c copy %%t%d\n", res, tgt_char, lhs);
+        }
       } else if (src_char == 's' && tgt_char == 'd') {
         printf("  %%t%d =d exts %%t%d\n", res, lhs);
       } else if (src_char == 'd' && tgt_char == 's') {
@@ -1625,9 +1794,34 @@ int gen(Node* node) {
           printf("  %%t%d =%c dtosi %%t%d\n", res, tgt_char, lhs);
         }
       } else if (tgt_char == 'l') {
-        printf("  %%t%d =l extsw %%t%d\n", res, lhs);
+        Type src_t;
+        get_expr_type(node.lhs, &src_t);
+        if (is_unsigned_type(&src_t)) {
+          printf("  %%t%d =l extuw %%t%d\n", res, lhs);
+        } else {
+          printf("  %%t%d =l extsw %%t%d\n", res, lhs);
+        }
       } else {
         printf("  %%t%d =w copy %%t%d\n", res, lhs);
+        if (node.type.ptr_depth == 0) {
+          if (strcmp(node.type.name, "byte") == 0) {
+            int res2 = next_reg();
+            printf("  %%t%d =w extsb %%t%d\n", res2, res);
+            res = res2;
+          } else if (strcmp(node.type.name, "ubyte") == 0 || strcmp(node.type.name, "char") == 0) {
+            int res2 = next_reg();
+            printf("  %%t%d =w extub %%t%d\n", res2, res);
+            res = res2;
+          } else if (strcmp(node.type.name, "short") == 0) {
+            int res2 = next_reg();
+            printf("  %%t%d =w extsh %%t%d\n", res2, res);
+            res = res2;
+          } else if (strcmp(node.type.name, "ushort") == 0 || strcmp(node.type.name, "wchar") == 0) {
+            int res2 = next_reg();
+            printf("  %%t%d =w extuh %%t%d\n", res2, res);
+            res = res2;
+          }
+        }
       }
       set_reg_type(res, tgt_char);
       return res;
@@ -1651,19 +1845,23 @@ int gen(Node* node) {
       if (node.lhs) {
         int lhs = gen(node.lhs);
         char lhs_type = get_reg_type(lhs);
-        char fn_ret_type = 'w';
-        if (current_fn.return_type.ptr_depth > 0) {
-          fn_ret_type = qbe_address_type();
-        } else if (strcmp(current_fn.return_type.name, "float") == 0) {
-          fn_ret_type = 's';
-        } else if (strcmp(current_fn.return_type.name, "double") == 0) {
-          fn_ret_type = 'd';
-        }
+        char fn_ret_type = qbe_type_for_type(&current_fn.return_type);
         if (fn_ret_type == 'l' && lhs_type == 'w') {
           int ext_res = next_reg();
-          printf("  %%t%d =l extsw %%t%d\n", ext_res, lhs);
+          Type ret_expr_t;
+          get_expr_type(node.lhs, &ret_expr_t);
+          if (is_unsigned_type(&ret_expr_t)) {
+            printf("  %%t%d =l extuw %%t%d\n", ext_res, lhs);
+          } else {
+            printf("  %%t%d =l extsw %%t%d\n", ext_res, lhs);
+          }
           set_reg_type(ext_res, 'l');
           lhs = ext_res;
+        } else if (fn_ret_type == 'w' && lhs_type == 'l') {
+          int trunc_res = next_reg();
+          printf("  %%t%d =w copy %%t%d\n", trunc_res, lhs);
+          set_reg_type(trunc_res, 'w');
+          lhs = trunc_res;
         }
         
         for (int i = active_raii_stack_count - 1; i >= 0; i--) {
@@ -1967,12 +2165,25 @@ int gen(Node* node) {
         strcmp(fs.return_type.name, "void") == 0;
       char ret_type = 'w';
       if (fs) {
-        if (fs.return_type.ptr_depth > 0) {
-          ret_type = qbe_address_type();
-        } else if (strcmp(fs.return_type.name, "float") == 0) {
-          ret_type = 's';
-        } else if (strcmp(fs.return_type.name, "double") == 0) {
-          ret_type = 'd';
+        ret_type = qbe_type_for_type(&fs.return_type);
+      }
+      if (fs) {
+        for (int i = 0; i < n_arg && i < fs.num_params; ++i) {
+          if (!fs.params_types[i].is_ref && !fs.params_types[i].is_slice) {
+            char expected_c = qbe_type_for_type(&fs.params_types[i]);
+            char actual_c = get_reg_type(args_vars[i]);
+            if (expected_c == 'l' && actual_c == 'w') {
+              int ext_res = next_reg();
+              printf("  %%t%d =l extsw %%t%d\n", ext_res, args_vars[i]);
+              set_reg_type(ext_res, 'l');
+              args_vars[i] = ext_res;
+            } else if (expected_c == 'w' && actual_c == 'l') {
+              int trunc_res = next_reg();
+              printf("  %%t%d =w copy %%t%d\n", trunc_res, args_vars[i]);
+              set_reg_type(trunc_res, 'w');
+              args_vars[i] = trunc_res;
+            }
+          }
         }
       }
       int res = returns_void ? 0 : next_reg();
@@ -2017,13 +2228,10 @@ int gen(Node* node) {
       const(char)* ret_type_str = "w";
       bool returns_void = node.return_type.ptr_depth == 0 &&
         strcmp(node.return_type.name, "void") == 0;
-      if (node.return_type.ptr_depth > 0) {
-        ret_type_str = target_layout == TargetLayout.Wasm32 ? "w" : "l";
-      } else if (strcmp(node.return_type.name, "float") == 0) {
-        ret_type_str = "s";
-      } else if (strcmp(node.return_type.name, "double") == 0) {
-        ret_type_str = "d";
-      }
+      char ret_c = qbe_type_for_type(&node.return_type);
+      if (ret_c == 'l') ret_type_str = "l";
+      else if (ret_c == 's') ret_type_str = "s";
+      else if (ret_c == 'd') ret_type_str = "d";
       if (returns_void) {
         printf("export function $%s(", node.mangled_name);
       } else {
@@ -2033,13 +2241,10 @@ int gen(Node* node) {
         const(Token)* p = node.params[i];
         Type t = node.params_types[i];
         const(char)* t_str = "w";
-        if (t.is_ref || t.ptr_depth > 0) {
-          t_str = target_layout == TargetLayout.Wasm32 ? "w" : "l";
-        } else if (strcmp(t.name, "float") == 0) {
-          t_str = "s";
-        } else if (strcmp(t.name, "double") == 0) {
-          t_str = "d";
-        }
+        char pc = qbe_type_for_type(&t);
+        if (pc == 'l') t_str = "l";
+        else if (pc == 's') t_str = "s";
+        else if (pc == 'd') t_str = "d";
         printf("%s %%%.*s", t_str, p.len, p.str);
         if (node.params[i + 1]) {
           printf(", ");
@@ -2073,8 +2278,12 @@ int gen(Node* node) {
           printf("  stored %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
         } else if (strcmp(t.name, "float") == 0) {
           printf("  stores %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
-        } else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0) {
+        } else if (is_64bit_int_type(&t)) {
+          printf("  storel %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
+        } else if (get_type_size(&t) == 1) {
           printf("  storeb %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
+        } else if (get_type_size(&t) == 2) {
+          printf("  storeh %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
         } else {
           printf("  storew %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
         }
@@ -2315,14 +2524,7 @@ int gen(Node* node) {
       int size = get_type_size(&t);
       
       if (size <= 8) {
-        char c = 'w';
-        if (t.ptr_depth > 0) {
-          c = 'l';
-        } else if (strcmp(t.name, "double") == 0) {
-          c = 'd';
-        } else if (strcmp(t.name, "float") == 0) {
-          c = 's';
-        }
+        char c = qbe_type_for_type(&t);
         
         int cond = gen(node.cond);
         int label_id = next_reg();
@@ -2434,8 +2636,10 @@ int gen(Node* node) {
   if (node.kind == NodeKind.NK_bitwise_not) {
       int val = gen(node.lhs);
       int res = next_reg();
-      printf("  %%t%d =w xor %%t%d, -1\n", res, val);
-      set_reg_type(res, 'w');
+      char c = get_reg_type(val);
+      if (c != 'w' && c != 'l') c = 'w';
+      printf("  %%t%d =%c xor %%t%d, -1\n", res, c, val);
+      set_reg_type(res, c);
       return res;
     }
   if (node.kind == NodeKind.NK_dot) {

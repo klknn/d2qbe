@@ -385,14 +385,21 @@ void init_types() {
   // compatibility without inventing a distinct QBE integer type.
   register_type("uint");
   register_type("char");
+  register_type("wchar");
+  register_type("dchar");
+  register_type("byte");
   register_type("ubyte");
+  register_type("short");
   register_type("ushort");
+  register_type("long");
+  register_type("ulong");
   register_type("bool");
   register_type("void");
   register_type("float");
   register_type("double");
   register_type("FILE");
   register_type("size_t");
+  register_type("ptrdiff_t");
 }
 
 /**
@@ -411,13 +418,13 @@ int get_type_size(Type* t) {
     base_size = target_pointer_size();
   } else {
     base_size = 4;
-    if (strcmp(t.name, "int") == 0) base_size = 4;
+    if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) base_size = 4;
     else if (strcmp(t.name, "float") == 0) base_size = 4;
-    else if (strcmp(t.name, "double") == 0) base_size = 8;
-    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
-    else if (strcmp(t.name, "ushort") == 0) base_size = 2;
+    else if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) base_size = 8;
+    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
+    else if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) base_size = 2;
     else if (strcmp(t.name, "void") == 0) base_size = 1;
-    else if (strcmp(t.name, "size_t") == 0) base_size = target_pointer_size();
+    else if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) base_size = target_pointer_size();
     else {
       StructType* st = find_struct(t.name);
       if (st) {
@@ -441,11 +448,12 @@ int get_type_size(Type* t) {
 int get_type_alignment(Type* t) {
   if (t.is_slice) return target_pointer_size();
   if (t.ptr_depth > 0) return target_pointer_size();
-  if (strcmp(t.name, "int") == 0) return 4;
+  if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 4;
   if (strcmp(t.name, "float") == 0) return 4;
-  if (strcmp(t.name, "double") == 0) return 8;
-  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
-  if (strcmp(t.name, "ushort") == 0) return 2;
+  if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return 8;
+  if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) return target_pointer_size();
+  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
+  if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) return 2;
   StructType* st = find_struct(t.name);
   if (st) {
     return st.alignment;
@@ -3150,4 +3158,29 @@ unittest {
   assert(ca.rhs.lhs.kind == NodeKind.NK_lvar);
   assert(strncmp(ca.rhs.lhs.ident.str, "x", 1) == 0);
   assert(ca.rhs.rhs.kind == NodeKind.NK_num && ca.rhs.rhs.val == 42);
+
+  // Test Phase 9.6 Slice 1: byte, short, long, ulong, ptrdiff_t, wchar, dchar
+  user_input = cast(char*) "byte b; short s; long l; ulong ul; ptrdiff_t pd; wchar wc; dchar dc;";
+  token = tokenize(user_input);
+  Node* pb = stmt();
+  assert(pb != null && pb.kind == NodeKind.NK_var_decl && strcmp(pb.type.name, "byte") == 0);
+  assert(get_type_size(&pb.type) == 1 && get_type_alignment(&pb.type) == 1);
+  Node* ps = stmt();
+  assert(ps != null && ps.kind == NodeKind.NK_var_decl && strcmp(ps.type.name, "short") == 0);
+  assert(get_type_size(&ps.type) == 2 && get_type_alignment(&ps.type) == 2);
+  Node* pl = stmt();
+  assert(pl != null && pl.kind == NodeKind.NK_var_decl && strcmp(pl.type.name, "long") == 0);
+  assert(get_type_size(&pl.type) == 8 && get_type_alignment(&pl.type) == 8);
+  Node* pul = stmt();
+  assert(pul != null && pul.kind == NodeKind.NK_var_decl && strcmp(pul.type.name, "ulong") == 0);
+  assert(get_type_size(&pul.type) == 8 && get_type_alignment(&pul.type) == 8);
+  Node* ppd = stmt();
+  assert(ppd != null && ppd.kind == NodeKind.NK_var_decl && strcmp(ppd.type.name, "ptrdiff_t") == 0);
+  assert(get_type_size(&ppd.type) == 8 && get_type_alignment(&ppd.type) == 8);
+  Node* pwc = stmt();
+  assert(pwc != null && pwc.kind == NodeKind.NK_var_decl && strcmp(pwc.type.name, "wchar") == 0);
+  assert(get_type_size(&pwc.type) == 2 && get_type_alignment(&pwc.type) == 2);
+  Node* pdc = stmt();
+  assert(pdc != null && pdc.kind == NodeKind.NK_var_decl && strcmp(pdc.type.name, "dchar") == 0);
+  assert(get_type_size(&pdc.type) == 4 && get_type_alignment(&pdc.type) == 4);
 }
