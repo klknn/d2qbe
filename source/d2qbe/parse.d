@@ -3487,4 +3487,76 @@ unittest {
   assert(sl.is_static);
   assert(strcmp(sl.type.name, "int") == 0);
   assert(sl.lhs != null && sl.lhs.kind == NodeKind.NK_num && sl.lhs.val == 10);
+
+  // Test UFCS parsing: x.add(2) and chained x.inc().dbl()
+  user_input = cast(char*) "x.add(2);";
+  token = tokenize(user_input);
+  Node* ufcs1 = stmt();
+  assert(ufcs1 != null && ufcs1.kind == NodeKind.NK_funcall);
+  assert(ufcs1.lhs != null && ufcs1.lhs.kind == NodeKind.NK_dot);
+  assert(ufcs1.lhs.lhs != null && ufcs1.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs1.lhs.ident.str, "add", 3) == 0);
+  assert(ufcs1.args.value != null && ufcs1.args.value.kind == NodeKind.NK_num && ufcs1.args.value.val == 2);
+
+  user_input = cast(char*) "x.inc().dbl();";
+  token = tokenize(user_input);
+  Node* ufcs2 = stmt();
+  assert(ufcs2 != null && ufcs2.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs != null && ufcs2.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.ident.str, "dbl", 3) == 0);
+  assert(ufcs2.lhs.lhs != null && ufcs2.lhs.lhs.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.ident.str, "inc", 3) == 0);
+  assert(ufcs2.lhs.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.lhs.ident.str, "x", 1) == 0);
+
+  // Test ref parameter parsing and mangling (Phase 9.3)
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  init_types();
+  user_input = cast(char*) "struct RefPt { int x; int y; } void inc(ref int x) { x = x + 1; } void move(ref RefPt p, int dx) { p.x = p.x + dx; }";
+  token = tokenize(user_input);
+  program();
+  FunctionSymbol* fs_inc = find_function("_D_inc_refi");
+  assert(fs_inc != null);
+  assert(fs_inc.num_params == 1);
+  assert(fs_inc.params_types[0].is_ref);
+  assert(strcmp(fs_inc.params_types[0].name, "int") == 0);
+
+  FunctionSymbol* fs_move = find_function("_D_move_refRefPt_i");
+  assert(fs_move != null);
+  assert(fs_move.num_params == 2);
+  assert(fs_move.params_types[0].is_ref);
+  assert(!fs_move.params_types[1].is_ref);
+  assert(strcmp(fs_move.params_types[0].name, "RefPt") == 0);
+
+  // Test foreach (ref ...) parsing
+  user_input = cast(char*) "foreach (ref x; arr) { x = 1; }";
+  token = tokenize(user_input);
+  Node* fe_ref = stmt();
+  assert(fe_ref != null && fe_ref.kind == NodeKind.NK_block);
+  // outer_block: len_decl -> idx_decl -> for_node
+  Node* fe_for = fe_ref.statements.next.next.value;
+  assert(fe_for != null && fe_for.kind == NodeKind.NK_for_);
+  Node* fe_body = fe_for.then;
+  assert(fe_body != null && fe_body.kind == NodeKind.NK_block);
+  Node* fe_elem = fe_body.statements.value;
+  assert(fe_elem != null && fe_elem.kind == NodeKind.NK_var_decl);
+  assert(fe_elem.type.is_ref);
+  assert(fe_elem.lhs != null && fe_elem.lhs.kind == NodeKind.NK_addr);
+  assert(fe_elem.lhs.lhs != null && fe_elem.lhs.lhs.kind == NodeKind.NK_index);
+
+  // Test foreach (i, ref RefPt p; arr) parsing
+  user_input = cast(char*) "foreach (i, ref RefPt p; arr) { p.x = 2; }";
+  token = tokenize(user_input);
+  Node* fe_ref2 = stmt();
+  assert(fe_ref2 != null && fe_ref2.kind == NodeKind.NK_block);
+  Node* fe_for2 = fe_ref2.statements.next.next.value;
+  assert(fe_for2 != null && fe_for2.kind == NodeKind.NK_for_);
+  Node* fe_idx2 = fe_for2.then.statements.value;
+  Node* fe_elem2 = fe_for2.then.statements.next.value;
+  assert(fe_idx2 != null && !fe_idx2.type.is_ref);
+  assert(fe_elem2 != null && fe_elem2.type.is_ref);
+  assert(strcmp(fe_elem2.type.name, "RefPt") == 0);
+  assert(fe_elem2.lhs != null && fe_elem2.lhs.kind == NodeKind.NK_addr);
 }

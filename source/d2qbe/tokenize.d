@@ -396,7 +396,7 @@ int parse_float_literal_length(const(char)* p) {
   bool is_float = false;
   
   if (*s == '.') {
-    if (*(s + 1) == '.') {
+    if (*(s + 1) == '.' || isalpha(*(s + 1)) || *(s + 1) == '_') {
       return 0;
     }
     is_float = true;
@@ -438,4 +438,20 @@ unittest {
   assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 3 && strncmp(tok.str, "<<=", 3) == 0);
   tok = tok.next;
   assert(tok != null && tok.kind == TokenKind.TK_eof);
+
+  // UFCS on integer literal: 5.add(2) must tokenize as 5, ., add, (, 2, )
+  tok = tokenize(cast(char*) "5.add(2)");
+  assert(tok != null && tok.kind == TokenKind.TK_num && tok.val == 5);
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 1 && tok.str[0] == '.');
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_identifier && tok.len == 3 && strncmp(tok.str, "add", 3) == 0);
+
+  // UFCS on float literal: 1.5.add(2.5) must tokenize as 1.5, ., add, (, 2.5, )
+  tok = tokenize(cast(char*) "1.5.add(2.5)");
+  assert(tok != null && tok.kind == TokenKind.TK_float_literal && tok.len == 3 && strncmp(tok.str, "1.5", 3) == 0);
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 1 && tok.str[0] == '.');
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_identifier && tok.len == 3 && strncmp(tok.str, "add", 3) == 0);
 }
