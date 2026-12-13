@@ -59,6 +59,7 @@ enum NodeKind {
   NK_scope_exit, // scope(exit) stmt;
   NK_scope_success, // scope(success) stmt;
   NK_scope_failure, // scope(failure) stmt;
+  NK_do_while, // do stmt while (expr)
 }
 
 struct Type {
@@ -1917,6 +1918,17 @@ Node* stmt() {
     node.then = stmt();
     return node;
   }
+  else if (consume("do")) {
+    Node* node = new_node(NodeKind.NK_do_while);
+    node.then = stmt();
+    expect("while");
+    expect("(");
+    node.cond = expr();
+    check_not_assign(node.cond, "assignment cannot be used as a condition");
+    expect(")");
+    expect(";");
+    return node;
+  }
   else if (is_token("foreach") || is_token("foreach_reverse")) {
     return parse_foreach();
   }
@@ -3226,4 +3238,12 @@ unittest {
   assert(ut.members[2].offset == 0);
   assert(ut.size == 8);
   assert(ut.alignment == 8);
+
+  // Test Phase 9.6 Slice 3: do-while parsing
+  user_input = cast(char*) "do { x = x + 1; } while (x < 5);";
+  token = tokenize(user_input);
+  Node* dw = stmt();
+  assert(dw != null && dw.kind == NodeKind.NK_do_while);
+  assert(dw.then != null && dw.then.kind == NodeKind.NK_block);
+  assert(dw.cond != null && dw.cond.kind == NodeKind.NK_lt_op);
 }

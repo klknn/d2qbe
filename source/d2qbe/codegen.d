@@ -1515,6 +1515,8 @@ int gen(Node* node) {
         printf("  jmp @cond%d\n", id);
       } else if (type == 'f') {
         printf("  jmp @forpost%d\n", id);
+      } else if (type == 'd') {
+        printf("  jmp @docond%d\n", id);
       }
       return 0;
     }
@@ -1525,6 +1527,8 @@ int gen(Node* node) {
         printf("  jmp @break%d\n", id);
       } else if (type == 'f') {
         printf("  jmp @forend%d\n", id);
+      } else if (type == 'd') {
+        printf("  jmp @doend%d\n", id);
       } else if (type == 's') {
         printf("  jmp @switch_end%d\n", id);
       }
@@ -1959,6 +1963,18 @@ int gen(Node* node) {
       pop_loop();
       printf("  jmp @cond%d\n", label_id);
       printf("@break%d\n", label_id);
+      return then;
+    }
+  if (node.kind == NodeKind.NK_do_while) {
+      int label_id = next_reg();
+      printf("@dobody%d\n", label_id);
+      push_loop('d', label_id);
+      int then = gen(node.then);
+      pop_loop();
+      printf("@docond%d\n", label_id);
+      int cond = gen(node.cond);
+      printf("  jnz %%t%d, @dobody%d, @doend%d\n", cond, label_id, label_id);
+      printf("@doend%d\n", label_id);
       return then;
     }
   if (node.kind == NodeKind.NK_for_) {
