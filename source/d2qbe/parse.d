@@ -2439,8 +2439,7 @@ void program() {
 
 unittest {
   init_types();
-  
-  // Test 1: variable declaration parsing
+
   user_input = cast(char*) "int x = 42;";
   token = tokenize(user_input);
   Node* node = stmt();
@@ -2450,8 +2449,7 @@ unittest {
   assert(strcmp(node.type.name, "int") == 0);
   assert(node.lhs.kind == NodeKind.NK_num);
   assert(node.lhs.val == 42);
-  
-  // Test 2: typed function parsing
+
   user_input = cast(char*) "int main() { return 0; }";
   token = tokenize(user_input);
   program();
@@ -2460,7 +2458,6 @@ unittest {
   assert(strncmp(code[0].ident.str, "main", code[0].ident.len) == 0);
   assert(strcmp(code[0].return_type.name, "int") == 0);
 
-  // Test 3: cast parsing
   user_input = cast(char*) "cast(char*) x;";
   token = tokenize(user_input);
   Node* cast_node = stmt();
@@ -2470,7 +2467,6 @@ unittest {
   assert(cast_node.type.ptr_depth == 1);
   assert(cast_node.lhs.kind == NodeKind.NK_lvar);
 
-  // Test 4: index parsing
   user_input = cast(char*) "y[0];";
   token = tokenize(user_input);
   Node* idx_node = stmt();
@@ -2480,7 +2476,6 @@ unittest {
   assert(idx_node.rhs.kind == NodeKind.NK_num);
   assert(idx_node.rhs.val == 0);
 
-  // Test 5: sizeof parsing
   user_input = cast(char*) "int.sizeof;";
   token = tokenize(user_input);
   Node* sz_node = stmt();
@@ -2488,7 +2483,6 @@ unittest {
   assert(sz_node.kind == NodeKind.NK_num);
   assert(sz_node.val == 4);
 
-  // Test 6: string literal tokenization and parsing
   user_input = cast(char*) "\"hello\";";
   token = tokenize(user_input);
   assert(token.kind == TokenKind.TK_str_literal);

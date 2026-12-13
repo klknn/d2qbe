@@ -608,7 +608,6 @@ void ctfe_reset_test_state() {
   }
 }
 
-// Test 1: recursive fib(10) == 55
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -621,7 +620,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 2: loop-based sum(10) == 55 and gcd(48, 18) == 6
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -637,7 +635,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 3: struct mutation & member function in CTFE
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -650,7 +647,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 4: local static array mutation, .length, and pointer arithmetic in CTFE
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -663,7 +659,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 5: ref parameter mutation, switch, break/continue, short-circuit &&/||, ternary, casts
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -676,7 +671,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 6: cycle-limit, recursion-limit, div-by-zero, and extern(C) guards
 unittest {
   int res = 0;
   ctfe_reset_test_state();
@@ -690,7 +684,6 @@ unittest {
   ctfe_reset_test_state();
 }
 
-// Test 7: enum, static assert, static if, and static foreach integration in parser
 unittest {
   ctfe_reset_test_state();
   user_input = cast(char*) "int sq(int x) { return x * x; } enum S5 = sq(5); static assert(S5 == 25); static if (sq(3) == 9) { int ok_fn() { return 1; } } else { int bad_fn() { return 0; } } static foreach (k; 0 .. 3) { static assert(sq(k) == k * k); }";
