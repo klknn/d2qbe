@@ -9,6 +9,7 @@ enum MAX_ALIASES = 100;
 enum MAX_STRUCT_MEMBERS = 20;
 enum MAX_STRUCTS = 50;
 enum MAX_TEMPLATES = 50;
+enum MAX_FN_TYPES = 100;
 enum MAX_CODE = 500;
 
 enum MAX_STRING_POOL = 500;

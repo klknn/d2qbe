@@ -71,6 +71,31 @@ struct Type {
   int array_dims;
   bool is_slice;
   bool is_ref;
+  int fn_type_id;
+}
+
+struct FnType {
+  Type return_type;
+  Type[MAX_PARAM_SIZE] param_types;
+  int num_params;
+  bool is_variadic;
+}
+
+FnType[MAX_FN_TYPES] registered_fn_types;
+int registered_fn_types_count = 0;
+
+int register_fn_type(FnType* ft) {
+  assert(registered_fn_types_count < MAX_FN_TYPES, "registered_fn_types overflow");
+  registered_fn_types[registered_fn_types_count] = *ft;
+  registered_fn_types_count++;
+  return registered_fn_types_count;
+}
+
+FnType* get_fn_type(int fn_type_id) {
+  if (fn_type_id <= 0 || fn_type_id > registered_fn_types_count) {
+    return null;
+  }
+  return &registered_fn_types[fn_type_id - 1];
 }
 
 struct Member {
@@ -239,8 +264,9 @@ char* mangle_function_name(const(char)* base_name, Type* params_types, int num_p
     if (t.is_slice) {
       strcat(buf, "s");
     }
-    
-    if (strcmp(t.name, "int") == 0) strcat(buf, "i");
+    if (t.fn_type_id > 0) {
+      strcat(buf, "fn");
+    } else if (strcmp(t.name, "int") == 0) strcat(buf, "i");
     else if (strcmp(t.name, "char") == 0) strcat(buf, "c");
     else if (strcmp(t.name, "bool") == 0) strcat(buf, "b");
     else if (strcmp(t.name, "void") == 0) strcat(buf, "v");
@@ -445,7 +471,7 @@ int get_type_size(Type* t) {
     return target_pointer_size() * 2;
   }
   int base_size;
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
     base_size = target_pointer_size();
   } else {
     base_size = 4;
@@ -478,7 +504,7 @@ int get_type_size(Type* t) {
  */
 int get_type_alignment(Type* t) {
   if (t.is_slice) return target_pointer_size();
-  if (t.ptr_depth > 0) return target_pointer_size();
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) return target_pointer_size();
   if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 4;
   if (strcmp(t.name, "float") == 0) return 4;
   if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return 8;
@@ -540,6 +566,7 @@ void parse_type(Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   for (int i = 0; i < 5; i++) {
     t.array_sizes[i] = 0;
   }
@@ -582,6 +609,8 @@ void parse_type(Type* out_type) {
       t.name = al.target_type.name;
       t.ptr_depth = al.target_type.ptr_depth;
       t.array_dims = al.target_type.array_dims;
+      t.is_slice = al.target_type.is_slice;
+      t.fn_type_id = al.target_type.fn_type_id;
       for (int i = 0; i < t.array_dims; i++) {
         t.array_sizes[i] = al.target_type.array_sizes[i];
       }
@@ -589,11 +618,47 @@ void parse_type(Type* out_type) {
       t.name = name;
       t.ptr_depth = 0;
       t.array_dims = 0;
+      t.fn_type_id = 0;
     }
   }
   
   while (consume("*")) {
     t.ptr_depth++;
+  }
+  if (consume("function")) {
+    FnType ft;
+    ft.return_type = t;
+    ft.num_params = 0;
+    ft.is_variadic = false;
+    expect("(");
+    while (!consume(")")) {
+      if (consume("...")) {
+        ft.is_variadic = true;
+        expect(")");
+        break;
+      }
+      assert(ft.num_params < MAX_PARAM_SIZE);
+      bool is_param_ref = consume("ref");
+      parse_type(&ft.param_types[ft.num_params]);
+      ft.param_types[ft.num_params].is_ref = is_param_ref;
+      // Optional parameter name
+      if (token.kind == TokenKind.TK_identifier &&
+          token.next && (token.next.len == 1 && (token.next.str[0] == ',' || token.next.str[0] == ')'))) {
+        consume_ident();
+      }
+      ft.num_params++;
+      consume(",");
+    }
+    while (consume_attr()) {}
+    int fn_id = register_fn_type(&ft);
+    t.name = "__fnptr";
+    t.ptr_depth = 0;
+    t.array_dims = 0;
+    t.is_slice = false;
+    t.fn_type_id = fn_id;
+    while (consume("*")) {
+      t.ptr_depth++;
+    }
   }
   while (consume("[")) {
     if (consume("]")) {
@@ -1074,6 +1139,15 @@ Node* primary() {
         dot_node.ident = mem_tok;
         node = dot_node;
       }
+    } else if (consume("(")) {
+      Node* call = new_node(NodeKind.NK_funcall);
+      call.lhs = node;
+      NodeList* args = &call.args;
+      while (!consume(")")) {
+        args = push_back(args, expr());
+        consume(",");
+      }
+      node = call;
     } else if (consume("++")) {
       Node* inc = new_node(NodeKind.NK_post_inc);
       inc.lhs = node;
@@ -1454,6 +1528,37 @@ bool is_decl_statement() {
   while (tok && tok.len == 1 && tok.str[0] == '*') {
     tok = tok.next;
   }
+  if (tok && tok.len == 8 && strncmp(tok.str, "function", 8) == 0) {
+    tok = tok.next;
+    if (tok && tok.len == 1 && tok.str[0] == '(') {
+      int nest = 1;
+      tok = tok.next;
+      while (tok && tok.kind != TokenKind.TK_eof) {
+        if (tok.len == 1 && tok.str[0] == '(') nest++;
+        else if (tok.len == 1 && tok.str[0] == ')') {
+          nest--;
+          if (nest == 0) {
+            tok = tok.next;
+            break;
+          }
+        }
+        tok = tok.next;
+      }
+    }
+    while (tok && ((tok.len == 7 && strncmp(tok.str, "nothrow", 7) == 0) ||
+                   (tok.len == 4 && strncmp(tok.str, "pure", 4) == 0) ||
+                   (tok.len == 1 && tok.str[0] == '@'))) {
+      if (tok.len == 1 && tok.str[0] == '@') {
+        tok = tok.next;
+        if (tok) tok = tok.next;
+      } else {
+        tok = tok.next;
+      }
+    }
+    while (tok && tok.len == 1 && tok.str[0] == '*') {
+      tok = tok.next;
+    }
+  }
   while (tok && tok.len == 1 && tok.str[0] == '[') {
     tok = tok.next;
     if (tok && (tok.kind == TokenKind.TK_num || tok.kind == TokenKind.TK_identifier)) tok = tok.next;
@@ -1495,6 +1600,7 @@ Node* parse_foreach() {
   type1.array_dims = 0;
   type1.is_slice = false;
   type1.is_ref = false;
+  type1.fn_type_id = 0;
   
   bool is_ref1 = consume("ref");
   
@@ -1524,6 +1630,7 @@ Node* parse_foreach() {
   type2.array_dims = 0;
   type2.is_slice = false;
   type2.is_ref = false;
+  type2.fn_type_id = 0;
   
   bool is_ref2 = false;
   if (consume(",")) {
@@ -1835,6 +1942,7 @@ Node* stmt() {
       t.array_dims = 0;
       t.is_slice = false;
       t.is_ref = false;
+      t.fn_type_id = 0;
     } else {
       parse_type(&t);
     }
@@ -2048,6 +2156,8 @@ void parse_struct_or_union(bool is_union) {
       ret_type.ptr_depth = 0;
       ret_type.array_dims = 0;
       ret_type.is_slice = false;
+      ret_type.is_ref = false;
+      ret_type.fn_type_id = 0;
       
       char[256] mangled;
       snprintf(&mangled[0], 256, "_D_struct_%s___ctor", name);
@@ -2070,6 +2180,8 @@ void parse_struct_or_union(bool is_union) {
       ret_type.ptr_depth = 0;
       ret_type.array_dims = 0;
       ret_type.is_slice = false;
+      ret_type.is_ref = false;
+      ret_type.fn_type_id = 0;
       
       char[256] mangled;
       snprintf(&mangled[0], 256, "_D_struct_%s___dtor", name);
@@ -2453,6 +2565,9 @@ char* resolve_template_instantiation(const(char)* base_name) {
     memcpy(cast(char*)arg_type.name, tok.str, tok.len);
     arg_type.ptr_depth = 0;
     arg_type.array_dims = 0;
+    arg_type.is_slice = false;
+    arg_type.is_ref = false;
+    arg_type.fn_type_id = 0;
     while (consume("*")) {
       arg_type.ptr_depth++;
     }
@@ -3327,4 +3442,15 @@ unittest {
   program();
   assert(registered_functions_count == 1);
   assert(strcmp(registered_functions[0].unmangled_name, "qfn") == 0);
+
+  // Test Phase 9.6 Slice 6: function pointer type parsing
+  user_input = cast(char*) "int function(int, int) fp;";
+  token = tokenize(user_input);
+  Node* fpn = stmt();
+  assert(fpn != null && fpn.kind == NodeKind.NK_var_decl);
+  assert(fpn.type.fn_type_id > 0);
+  assert(get_type_size(&fpn.type) == target_pointer_size());
+  FnType* ft = get_fn_type(fpn.type.fn_type_id);
+  assert(ft != null && ft.num_params == 2);
+  assert(strcmp(ft.return_type.name, "int") == 0);
 }

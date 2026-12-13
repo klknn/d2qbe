@@ -90,6 +90,7 @@ void get_global_type(const(Token)* ident, Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   *out_type = t;
 }
 
@@ -130,11 +131,39 @@ bool is_unsigned_arith_type(Type* t) {
 }
 
 char qbe_type_for_type(Type* t) {
-  if (t.is_ref || t.ptr_depth > 0) return qbe_address_type();
+  if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0) return qbe_address_type();
   if (strcmp(t.name, "float") == 0) return 's';
   if (strcmp(t.name, "double") == 0) return 'd';
   if (is_64bit_int_type(t)) return 'l';
   return 'w';
+}
+
+FunctionSymbol* find_function_by_token(const(Token)* ident) {
+  if (!ident) return null;
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strlen(registered_functions[i].unmangled_name) == ident.len &&
+        strncmp(registered_functions[i].unmangled_name, ident.str, ident.len) == 0) {
+      return &registered_functions[i];
+    }
+  }
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strlen(registered_functions[i].name) == ident.len &&
+        strncmp(registered_functions[i].name, ident.str, ident.len) == 0) {
+      return &registered_functions[i];
+    }
+  }
+  return null;
+}
+
+int fn_type_from_symbol(FunctionSymbol* fs) {
+  FnType ft;
+  ft.return_type = fs.return_type;
+  ft.num_params = fs.num_params;
+  ft.is_variadic = fs.is_variadic;
+  for (int i = 0; i < fs.num_params; i++) {
+    ft.param_types[i] = fs.params_types[i];
+  }
+  return register_fn_type(&ft);
 }
 
 struct LoopLabels {
@@ -283,6 +312,7 @@ void get_local_type(const(Token)* ident, Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   printf("# DEBUG: get_local_type '%.*s' -> DEFAULT 'int'\n", ident.len, ident.str);
   *out_type = t;
 }
@@ -297,11 +327,26 @@ void infer_type(Node* node, Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   if (!node) {
     *out_type = t;
     return;
   }
   if (node.kind == NodeKind.NK_addr) {
+    if (node.lhs && node.lhs.kind == NodeKind.NK_lvar &&
+        !has_local(node.lhs.ident) && !is_global(node.lhs.ident)) {
+      FunctionSymbol* fs = find_function_by_token(node.lhs.ident);
+      if (fs) {
+        t.name = "__fnptr";
+        t.ptr_depth = 0;
+        t.array_dims = 0;
+        t.is_slice = false;
+        t.is_ref = false;
+        t.fn_type_id = fn_type_from_symbol(fs);
+        *out_type = t;
+        return;
+      }
+    }
     Type base;
     infer_type(node.lhs, &base);
     t.name = base.name;
@@ -423,12 +468,14 @@ void collect_locals(Node* node) {
           }
         }
       }
-      if (!is_implicit_member) {
+      if (!is_implicit_member && !find_function_by_token(node.ident)) {
         Type t;
         t.name = "int";
         t.ptr_depth = 0;
         t.array_dims = 0;
         t.is_slice = false;
+        t.is_ref = false;
+        t.fn_type_id = 0;
         add_local(node.ident, &t);
       }
     }
@@ -533,8 +580,8 @@ FunctionSymbol* resolve_overload(const(char)* base_name, int* args_regs, int num
       int param_score = 999;
       
       Type* t = &fs.params_types[start_param + j];
-      if (t.ptr_depth > 0 || t.is_slice) {
-        if (arg_type == 'l') param_score = 0;
+      if (t.ptr_depth > 0 || t.is_slice || t.fn_type_id > 0) {
+        if (arg_type == qbe_address_type()) param_score = 0;
         else if (arg_type == 'w') param_score = 1;
       } else if (strcmp(t.name, "double") == 0) {
         if (arg_type == 'd') param_score = 0;
@@ -868,6 +915,7 @@ void get_expr_type(Node* node, Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   if (!node) {
     *out_type = t;
     return;
@@ -906,6 +954,17 @@ void get_expr_type(Node* node, Type* out_type) {
         Type lt;
         get_expr_type(node.lhs.lhs, &lt);
         if (lt.name) {
+          StructType* st = find_struct(lt.name);
+          if (st) {
+            Member* m = find_member_by_token(st, node.lhs.ident);
+            if (m && m.type.fn_type_id > 0) {
+              FnType* ft = get_fn_type(m.type.fn_type_id);
+              if (ft) {
+                *out_type = ft.return_type;
+                return;
+              }
+            }
+          }
           char[256] mangled;
           snprintf(&mangled[0], 256, "_D_struct_%s_%.*s", lt.name, node.lhs.ident.len, node.lhs.ident.str);
           for (int i = 0; i < registered_functions_count; i++) {
@@ -916,6 +975,16 @@ void get_expr_type(Node* node, Type* out_type) {
             }
           }
         }
+      } else {
+        Type callee_t;
+        get_expr_type(node.lhs, &callee_t);
+        if (callee_t.fn_type_id > 0) {
+          FnType* ft = get_fn_type(callee_t.fn_type_id);
+          if (ft) {
+            *out_type = ft.return_type;
+            return;
+          }
+        }
       }
       *out_type = t;
       return;
@@ -923,6 +992,17 @@ void get_expr_type(Node* node, Type* out_type) {
     if (!node.ident) {
       *out_type = t;
       return;
+    }
+    if (is_local(node.ident) || is_global(node.ident)) {
+      Type var_t;
+      get_local_type(node.ident, &var_t);
+      if (var_t.fn_type_id > 0) {
+        FnType* ft = get_fn_type(var_t.fn_type_id);
+        if (ft) {
+          *out_type = ft.return_type;
+          return;
+        }
+      }
     }
     char* name = cast(char*) calloc(1, node.ident.len + 1);
     memcpy(name, node.ident.str, node.ident.len);
@@ -947,10 +1027,25 @@ void get_expr_type(Node* node, Type* out_type) {
     return;
   }
   if (node.kind == NodeKind.NK_addr) {
+    if (node.lhs && node.lhs.kind == NodeKind.NK_lvar &&
+        !has_local(node.lhs.ident) && !is_global(node.lhs.ident)) {
+      FunctionSymbol* fs = find_function_by_token(node.lhs.ident);
+      if (fs) {
+        t.name = "__fnptr";
+        t.ptr_depth = 0;
+        t.array_dims = 0;
+        t.is_slice = false;
+        t.is_ref = false;
+        t.fn_type_id = fn_type_from_symbol(fs);
+        *out_type = t;
+        return;
+      }
+    }
     Type base;
     get_expr_type(node.lhs, &base);
     t.name = base.name;
     t.ptr_depth = base.ptr_depth + 1;
+    t.fn_type_id = base.fn_type_id;
     *out_type = t;
     return;
   }
@@ -972,6 +1067,7 @@ void get_expr_type(Node* node, Type* out_type) {
     Type base;
     get_expr_type(node.lhs, &base);
     t.name = base.name;
+    t.fn_type_id = base.fn_type_id;
     if (base.array_dims > 0) {
       t.ptr_depth = base.ptr_depth;
       t.array_dims = base.array_dims - 1;
@@ -1132,6 +1228,14 @@ int gen_addr(Node* node) {
     }
     
     int res = next_reg();
+    if (!is_local(node.ident) && !is_global(node.ident)) {
+      FunctionSymbol* fs = find_function_by_token(node.ident);
+      if (fs) {
+        printf("  %%t%d =%c copy $%s\n", res, address_type, fs.name);
+        set_reg_type(res, address_type);
+        return res;
+      }
+    }
     if (!is_local(node.ident) && is_global(node.ident)) {
       printf("  %%t%d =%c copy $%.*s\n", res, address_type, node.ident.len, node.ident.str);
     } else {
@@ -1173,6 +1277,7 @@ int gen_addr(Node* node) {
         tmp_type.ptr_depth = lt.ptr_depth;
         tmp_type.array_dims = lt.array_dims;
         tmp_type.is_slice = false;
+        tmp_type.fn_type_id = lt.fn_type_id;
       } else {
         if (lt.array_dims > 0) {
           l = gen_addr(node.lhs);
@@ -1181,6 +1286,7 @@ int gen_addr(Node* node) {
         }
         tmp_type.name = lt.name;
         tmp_type.is_slice = false;
+        tmp_type.fn_type_id = lt.fn_type_id;
         if (lt.array_dims > 0) {
           tmp_type.ptr_depth = lt.ptr_depth;
           tmp_type.array_dims = lt.array_dims - 1;
@@ -1278,7 +1384,7 @@ int gen_addr(Node* node) {
 int emit_load(int addr_reg, Type* t) {
   int size = get_type_size(t);
   int ret = next_reg();
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
     if (target_layout == TargetLayout.Wasm32) {
       printf("  %%t%d =w loadw %%t%d\n", ret, addr_reg);
       set_reg_type(ret, 'w');
@@ -1327,7 +1433,7 @@ int emit_load(int addr_reg, Type* t) {
  */
 void emit_store(int val_reg, int addr_reg, Type* t) {
   int size = get_type_size(t);
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
     if (target_layout == TargetLayout.Wasm32) {
       printf("  storew %%t%d, %%t%d\n", val_reg, addr_reg);
       return;
@@ -1472,6 +1578,8 @@ int gen_inc_dec(Node* node, bool is_inc, bool is_prefix) {
     tmp_type.ptr_depth = t.ptr_depth - 1;
     tmp_type.array_dims = 0;
     tmp_type.is_slice = false;
+    tmp_type.is_ref = false;
+    tmp_type.fn_type_id = t.fn_type_id;
     scale = get_type_size(&tmp_type);
   }
   
@@ -1611,6 +1719,8 @@ int gen(Node* node) {
       Type element_type;
       element_type.name = lt.name;
       element_type.is_slice = false;
+      element_type.is_ref = false;
+      element_type.fn_type_id = lt.fn_type_id;
       if (lt.is_slice) {
         element_type.ptr_depth = lt.ptr_depth;
         element_type.array_dims = lt.array_dims;
@@ -2096,6 +2206,96 @@ int gen(Node* node) {
       return ret;
     }
   if (node.kind == NodeKind.NK_funcall) {
+      // Check for indirect call via function pointer
+      bool is_indirect_call = false;
+      int indirect_fn_reg = 0;
+      FnType* indirect_ft = null;
+      if (node.type.name == null) {
+        if (node.lhs == null && node.ident != null && (is_local(node.ident) || is_global(node.ident))) {
+          Type var_t;
+          get_local_type(node.ident, &var_t);
+          if (var_t.fn_type_id > 0) {
+            is_indirect_call = true;
+            Node lvar_n;
+            lvar_n.kind = NodeKind.NK_lvar;
+            lvar_n.ident = node.ident;
+            indirect_fn_reg = emit_load(gen_addr(&lvar_n), &var_t);
+            indirect_ft = get_fn_type(var_t.fn_type_id);
+          }
+        } else if (node.lhs != null && node.lhs.kind == NodeKind.NK_dot && node.lhs.ident != null) {
+          Type lt;
+          get_expr_type(node.lhs.lhs, &lt);
+          StructType* st = find_struct(lt.name);
+          if (st) {
+            Member* m = find_member_by_token(st, node.lhs.ident);
+            if (m && m.type.fn_type_id > 0) {
+              is_indirect_call = true;
+              indirect_fn_reg = gen(node.lhs);
+              indirect_ft = get_fn_type(m.type.fn_type_id);
+            }
+          }
+        } else if (node.lhs != null && node.lhs.kind != NodeKind.NK_dot) {
+          Type callee_t;
+          get_expr_type(node.lhs, &callee_t);
+          if (callee_t.fn_type_id > 0) {
+            is_indirect_call = true;
+            indirect_fn_reg = gen(node.lhs);
+            indirect_ft = get_fn_type(callee_t.fn_type_id);
+          }
+        }
+      }
+      if (is_indirect_call && indirect_ft) {
+        int[21] iargs;
+        int in_arg = 0;
+        for (NodeList* args = &node.args; args.value; args = args.next) {
+          if (in_arg < indirect_ft.num_params && indirect_ft.param_types[in_arg].is_ref) {
+            iargs[in_arg] = gen_addr(args.value);
+          } else {
+            iargs[in_arg] = gen(args.value);
+          }
+          if (in_arg < indirect_ft.num_params && !indirect_ft.param_types[in_arg].is_ref && !indirect_ft.param_types[in_arg].is_slice) {
+            char expected_c = qbe_type_for_type(&indirect_ft.param_types[in_arg]);
+            char actual_c = get_reg_type(iargs[in_arg]);
+            if (expected_c == 'l' && actual_c == 'w') {
+              int ext_res = next_reg();
+              printf("  %%t%d =l extsw %%t%d\n", ext_res, iargs[in_arg]);
+              set_reg_type(ext_res, 'l');
+              iargs[in_arg] = ext_res;
+            } else if (expected_c == 'w' && actual_c == 'l') {
+              int trunc_res = next_reg();
+              printf("  %%t%d =w copy %%t%d\n", trunc_res, iargs[in_arg]);
+              set_reg_type(trunc_res, 'w');
+              iargs[in_arg] = trunc_res;
+            }
+          }
+          in_arg++;
+        }
+        bool returns_void_i = indirect_ft.return_type.ptr_depth == 0 &&
+          indirect_ft.return_type.fn_type_id == 0 &&
+          strcmp(indirect_ft.return_type.name, "void") == 0;
+        char ret_type_i = qbe_type_for_type(&indirect_ft.return_type);
+        int res_i = returns_void_i ? 0 : next_reg();
+        if (returns_void_i) {
+          printf("  call %%t%d(", indirect_fn_reg);
+        } else {
+          printf("  %%t%d =%c call %%t%d(", res_i, ret_type_i, indirect_fn_reg);
+        }
+        for (int i = 0; i < in_arg; ++i) {
+          if (indirect_ft.is_variadic && i == indirect_ft.num_params) {
+            printf("..., ");
+          }
+          char c = get_reg_type(iargs[i]);
+          if (c != 'w' && c != 'l' && c != 's' && c != 'd') c = 'w';
+          printf("%c %%t%d", c, iargs[i]);
+          if (i != in_arg - 1) {
+            printf(", ");
+          }
+        }
+        printf(")\n");
+        if (!returns_void_i) set_reg_type(res_i, ret_type_i);
+        return res_i;
+      }
+
       int[21] args_vars;
       int n_arg = 0;
       FunctionSymbol* fs = null;
@@ -2324,7 +2524,7 @@ int gen(Node* node) {
       for (int i = 0; node.params[i]; ++i) {
         const(Token)* p = node.params[i];
         Type t = node.params_types[i];
-        if (t.is_ref || t.is_slice || t.ptr_depth > 0) {
+        if (t.is_ref || t.is_slice || t.ptr_depth > 0 || t.fn_type_id > 0) {
           printf(target_layout == TargetLayout.Wasm32 ?
               "  storew %%%.*s, %%%.*s_addr\n" :
               "  storel %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
@@ -2361,6 +2561,8 @@ int gen(Node* node) {
         tmp_type.ptr_depth = lt.ptr_depth - 1;
         tmp_type.array_dims = 0;
         tmp_type.is_slice = false;
+        tmp_type.is_ref = false;
+        tmp_type.fn_type_id = lt.fn_type_id;
         int scale = get_type_size(&tmp_type);
         int offset_reg = r;
         if (scale > 1) {
@@ -2388,6 +2590,8 @@ int gen(Node* node) {
         tmp_type.ptr_depth = rt.ptr_depth - 1;
         tmp_type.array_dims = 0;
         tmp_type.is_slice = false;
+        tmp_type.is_ref = false;
+        tmp_type.fn_type_id = rt.fn_type_id;
         int scale = get_type_size(&tmp_type);
         int offset_reg = l;
         if (scale > 1) {
@@ -2424,6 +2628,8 @@ int gen(Node* node) {
         tmp_type.ptr_depth = lt.ptr_depth - 1;
         tmp_type.array_dims = 0;
         tmp_type.is_slice = false;
+        tmp_type.is_ref = false;
+        tmp_type.fn_type_id = lt.fn_type_id;
         int scale = get_type_size(&tmp_type);
         int div_res = sub_res;
         if (scale > 1) {
@@ -2449,6 +2655,8 @@ int gen(Node* node) {
         tmp_type.ptr_depth = lt.ptr_depth - 1;
         tmp_type.array_dims = 0;
         tmp_type.is_slice = false;
+        tmp_type.is_ref = false;
+        tmp_type.fn_type_id = lt.fn_type_id;
         int scale = get_type_size(&tmp_type);
         int offset_reg = r;
         if (scale > 1) {
