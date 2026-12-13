@@ -188,13 +188,26 @@ bool is_keyword(const char* p) {
   if (len == 2 && strncmp(p, "if", 2) == 0) return true;
   if (len == 4 && strncmp(p, "else", 4) == 0) return true;
   if (len == 5 && strncmp(p, "while", 5) == 0) return true;
+  if (len == 2 && strncmp(p, "do", 2) == 0) return true;
+  if (len == 4 && strncmp(p, "goto", 4) == 0) return true;
   if (len == 3 && strncmp(p, "for", 3) == 0) return true;
   if (len == 3 && strncmp(p, "ref", 3) == 0) return true;
   if (len == 6 && strncmp(p, "struct", 6) == 0) return true;
+  if (len == 5 && strncmp(p, "union", 5) == 0) return true;
+  if (len == 8 && strncmp(p, "function", 8) == 0) return true;
   if (len == 4 && strncmp(p, "enum", 4) == 0) return true;
   if (len == 4 && strncmp(p, "cast", 4) == 0) return true;
   if (len == 6 && strncmp(p, "sizeof", 6) == 0) return true;
   if (len == 5 && strncmp(p, "const", 5) == 0) return true;
+  if (len == 9 && strncmp(p, "immutable", 9) == 0) return true;
+  if (len == 5 && strncmp(p, "inout", 5) == 0) return true;
+  if (len == 6 && strncmp(p, "shared", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "private", 7) == 0) return true;
+  if (len == 6 && strncmp(p, "public", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "package", 7) == 0) return true;
+  if (len == 6 && strncmp(p, "export", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "nothrow", 7) == 0) return true;
+  if (len == 4 && strncmp(p, "pure", 4) == 0) return true;
   if (len == 6 && strncmp(p, "extern", 6) == 0) return true;
   if (len == 8 && strncmp(p, "unittest", 8) == 0) return true;
   if (len == 8 && strncmp(p, "continue", 8) == 0) return true;
@@ -294,7 +307,7 @@ Token* tokenize(char* p) {
       continue;
     }
     // single-punct reserved.
-    if (strchr("+-*/()<>=;{},&.|[]!^~%:?", *p)) {
+    if (strchr("+-*/()<>=;{},&.|[]!^~%:?@", *p)) {
       cur = new_token(TokenKind.TK_reserved, cur, p++, 1);
       continue;
     }

@@ -11,7 +11,7 @@ else
     OBJ_EXT = o
 endif
 
-OBJS=tokenize.$(OBJ_EXT) config.$(OBJ_EXT) parse.$(OBJ_EXT) codegen.$(OBJ_EXT) c_declarations.$(OBJ_EXT) app.$(OBJ_EXT)
+OBJS=tokenize.$(OBJ_EXT) config.$(OBJ_EXT) parse.$(OBJ_EXT) ctfe.$(OBJ_EXT) codegen.$(OBJ_EXT) c_declarations.$(OBJ_EXT) app.$(OBJ_EXT)
 
 all: d2qbe dqbe qbe/qbe
 
@@ -28,11 +28,13 @@ config.$(OBJ_EXT): source/d2qbe/config.d
 
 parse.$(OBJ_EXT): source/d2qbe/parse.d tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
 
+ctfe.$(OBJ_EXT): source/d2qbe/ctfe.d parse.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT) c_declarations.$(OBJ_EXT)
+
 codegen.$(OBJ_EXT): source/d2qbe/codegen.d parse.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
 
 c_declarations.$(OBJ_EXT): source/d2qbe/c_declarations.d
 
-app.$(OBJ_EXT): source/d2qbe/app.d codegen.$(OBJ_EXT) parse.$(OBJ_EXT) tokenize.$(OBJ_EXT) c_declarations.$(OBJ_EXT) config.$(OBJ_EXT)
+app.$(OBJ_EXT): source/d2qbe/app.d codegen.$(OBJ_EXT) ctfe.$(OBJ_EXT) parse.$(OBJ_EXT) tokenize.$(OBJ_EXT) c_declarations.$(OBJ_EXT) config.$(OBJ_EXT)
 
 ext.$(OBJ_EXT): test/ext.d
 	$(DC) $(DFLAGS) -c $<
@@ -123,7 +125,7 @@ unittest: unittest-frontend unittest-backend
 	dub test
 
 unittest-frontend:
-	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/parse.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend
+	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/parse.d source/d2qbe/ctfe.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend
 	./unittest_frontend
 	rm -f unittest_frontend
 
