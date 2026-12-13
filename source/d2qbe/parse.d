@@ -359,11 +359,38 @@ void register_type(const(char)* name) {
   known_types[known_types_count++] = name;
 }
 
+bool is_type_qualifier(const(char)* str, int len) {
+  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
+  if (len == 9 && strncmp(str, "immutable", 9) == 0) return true;
+  if (len == 5 && strncmp(str, "inout", 5) == 0) return true;
+  if (len == 6 && strncmp(str, "shared", 6) == 0) return true;
+  return false;
+}
+
+bool consume_type_qualifier() {
+  return consume("const") || consume("immutable") || consume("inout") || consume("shared");
+}
+
+bool consume_attr() {
+  if (consume("private") || consume("public") || consume("package") ||
+      consume("export") || consume("nothrow") || consume("pure")) {
+    return true;
+  }
+  if (consume("@")) {
+    Token* attr_tok = consume_ident();
+    if (!attr_tok) {
+      error_at(token.str, "attribute name expected after '@'");
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Checks if the given string is a registered type name.
  */
 bool is_type_name(const(char)* str, int len) {
-  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
+  if (is_type_qualifier(str, len)) return true;
   if (len == 6 && strncmp(str, "extern", 6) == 0) return true;
   for (int i = 0; i < known_types_count; i++) {
     if (strlen(known_types[i]) == len && strncmp(known_types[i], str, len) == 0) {
@@ -517,7 +544,7 @@ void parse_type(Type* out_type) {
     t.array_sizes[i] = 0;
   }
   bool is_const_paren = false;
-  while (consume("const")) {
+  while (consume_type_qualifier()) {
     if (consume("(")) {
       parse_type(&t);
       expect(")");
@@ -1381,8 +1408,8 @@ bool is_decl_statement() {
   }
   Token* tok = token;
   bool has_type_name = false;
-  while (tok && (tok.len == 5 && strncmp(tok.str, "const", 5) == 0 ||
-                 tok.len == 6 && strncmp(tok.str, "extern", 6) == 0)) {
+  while (tok && (is_type_qualifier(tok.str, tok.len) ||
+                 (tok.len == 6 && strncmp(tok.str, "extern", 6) == 0))) {
     if (tok.next && tok.next.len == 1 && tok.next.str[0] == '(') {
       Token* type_tok = tok.next.next;
       if (type_tok && is_type_name(type_tok.str, type_tok.len)) {
@@ -2013,6 +2040,7 @@ void parse_struct_or_union(bool is_union) {
   
   expect("{");
   while (!consume("}")) {
+    while (consume_attr()) {}
     if (is_token("this")) {
       consume("this");
       Type ret_type;
@@ -2599,6 +2627,8 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   
   register_function(mangled, original_name, is_extern_c, (struct_name != null), node.is_variadic, i, ret_type, &node.params_types[0]);
 
+  while (consume_attr() || consume_type_qualifier()) {}
+
   if (consume(";")) {
     node.is_decl_only = true;
   } else {
@@ -2624,6 +2654,7 @@ void parse_top_level() {
   if (consume(";")) {
     return;
   }
+  while (consume_attr()) {}
   if (consume("unittest")) {
     stmt();
     return;
@@ -2699,6 +2730,8 @@ void parse_top_level() {
       is_extern_c = true;
     } else if (consume("__gshared")) {
       // Ignore __gshared keyword
+    } else if (consume_attr()) {
+      // Ignore function/declaration attributes
     } else {
       break;
     }
@@ -3275,4 +3308,23 @@ unittest {
   Node* lb = stmt();
   assert(lb != null && lb.kind == NodeKind.NK_label);
   assert(lb.ident != null && lb.ident.len == 3 && strncmp(lb.ident.str, "end", 3) == 0);
+
+  // Test Phase 9.6 Slice 5: immutable/inout/shared qualifiers and attributes
+  user_input = cast(char*) "immutable int ix = 1; immutable(char)* icp; shared(int)* sip; inout(int)* iop;";
+  token = tokenize(user_input);
+  Node* q1 = stmt();
+  assert(q1 != null && q1.kind == NodeKind.NK_var_decl && strcmp(q1.type.name, "int") == 0);
+  Node* q2 = stmt();
+  assert(q2 != null && q2.kind == NodeKind.NK_var_decl && strcmp(q2.type.name, "char") == 0 && q2.type.ptr_depth == 1);
+  Node* q3 = stmt();
+  assert(q3 != null && q3.kind == NodeKind.NK_var_decl && strcmp(q3.type.name, "int") == 0 && q3.type.ptr_depth == 1);
+  Node* q4 = stmt();
+  assert(q4 != null && q4.kind == NodeKind.NK_var_decl && strcmp(q4.type.name, "int") == 0 && q4.type.ptr_depth == 1);
+
+  registered_functions_count = 0;
+  user_input = cast(char*) "private @nogc nothrow pure int qfn(immutable int a) @safe { return a; }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "qfn") == 0);
 }
