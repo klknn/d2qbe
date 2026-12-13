@@ -491,6 +491,8 @@ void parse_alias() {
   register_alias(alias_name, &target_type);
 }
 
+int parse_const_expr();
+
 /**
  * Parses a type declaration (e.g. const(int)*[10]).
  */
@@ -560,14 +562,9 @@ void parse_type(Type* out_type) {
     if (consume("]")) {
       t.is_slice = true;
     } else {
-      int size;
-      Token* tok = consume_ident();
-      if (tok) {
-        if (!lookup_constant(tok, &size)) {
-          error_at(tok.str, "unknown constant for array size");
-        }
-      } else {
-        size = expect_number();
+      int size = parse_const_expr();
+      if (size < 0) {
+        error("array size must be non-negative");
       }
       for (int i = t.array_dims; i > 0; i--) {
         t.array_sizes[i] = t.array_sizes[i - 1];
@@ -619,6 +616,7 @@ struct Node {
 }
 
 Node* expr();
+extern (C) int ctfe_eval_const(Node* node);
 
 int eval_const_expr(Node* node) {
   if (!node) {
@@ -679,8 +677,22 @@ int eval_const_expr(Node* node) {
   if (node.kind == NodeKind.NK_logical_not) {
     return !eval_const_expr(node.lhs);
   }
-  error("expression is not a compile-time constant");
-  return 0;
+  if (node.kind == NodeKind.NK_logical_and) {
+    if (!eval_const_expr(node.lhs)) return 0;
+    return eval_const_expr(node.rhs) != 0 ? 1 : 0;
+  }
+  if (node.kind == NodeKind.NK_logical_or) {
+    if (eval_const_expr(node.lhs)) return 1;
+    return eval_const_expr(node.rhs) != 0 ? 1 : 0;
+  }
+  if (node.kind == NodeKind.NK_ternary) {
+    return eval_const_expr(node.cond) ? eval_const_expr(node.then) : eval_const_expr(node.else_);
+  }
+  return ctfe_eval_const(node);
+}
+
+int parse_const_expr() {
+  return eval_const_expr(expr());
 }
 
 void parse_static_assert() {
@@ -818,6 +830,153 @@ Node* parse_static_if(bool is_top_level) {
   expect(")");
   int val = eval_const_expr(cond);
   return parse_conditional_block(is_top_level, val != 0);
+}
+
+Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) {
+  Token* head = null;
+  Token* prev = null;
+  for (Token* curr = start; curr && curr != end; curr = curr.next) {
+    if (curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
+        strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
+      if (val < 0) {
+        Token* neg = cast(Token*) calloc(1, Token.sizeof);
+        neg.kind = TokenKind.TK_reserved;
+        neg.str = cast(char*) "-";
+        neg.len = 1;
+        if (!head) head = neg;
+        if (prev) prev.next = neg;
+        prev = neg;
+      }
+      int abs_val = val < 0 ? -val : val;
+      char[32] buf;
+      snprintf(&buf[0], 32, "%d", abs_val);
+      char* num_str = cast(char*) calloc(1, strlen(&buf[0]) + 1);
+      strcpy(num_str, &buf[0]);
+      Token* nt = cast(Token*) calloc(1, Token.sizeof);
+      nt.kind = TokenKind.TK_num;
+      nt.val = abs_val;
+      nt.str = num_str;
+      nt.len = cast(int) strlen(num_str);
+      if (!head) head = nt;
+      if (prev) prev.next = nt;
+      prev = nt;
+    } else {
+      Token* cp = cast(Token*) calloc(1, Token.sizeof);
+      cp.kind = curr.kind;
+      cp.str = curr.str;
+      cp.len = curr.len;
+      cp.val = curr.val;
+      if (!head) head = cp;
+      if (prev) prev.next = cp;
+      prev = cp;
+    }
+  }
+  return head;
+}
+
+Node* parse_static_foreach(bool is_top_level) {
+  expect("static");
+  expect("foreach");
+  expect("(");
+
+  Token* var_tok = null;
+  if (is_type_name(token.str, token.len) || is_type_start(token)) {
+    Token* checkpoint = token;
+    Type t;
+    parse_type(&t);
+    Token* id = consume_ident();
+    if (id && is_token(";")) {
+      var_tok = id;
+    } else {
+      token = checkpoint;
+      var_tok = expect_ident();
+    }
+  } else {
+    var_tok = expect_ident();
+  }
+
+  expect(";");
+  Node* start_node = expr();
+  int start_val = eval_const_expr(start_node);
+  expect("..");
+  Node* end_node = expr();
+  int end_val = eval_const_expr(end_node);
+  expect(")");
+
+  Token* body_start = null;
+  Token* body_end = null;
+  if (consume("{")) {
+    body_start = token;
+    int nest = 1;
+    while (token && token.kind != TokenKind.TK_eof) {
+      if (token.len == 1 && token.str[0] == '{') {
+        nest++;
+      } else if (token.len == 1 && token.str[0] == '}') {
+        nest--;
+        if (nest == 0) {
+          body_end = token;
+          token = token.next;
+          break;
+        }
+      }
+      token = token.next;
+    }
+    if (nest != 0) {
+      error_at(body_start.str, "unclosed static foreach body");
+    }
+  } else {
+    body_start = token;
+    int pnest = 0;
+    int bnest = 0;
+    while (token && token.kind != TokenKind.TK_eof) {
+      if (token.len == 1 && token.str[0] == '(') pnest++;
+      else if (token.len == 1 && token.str[0] == ')') pnest--;
+      else if (token.len == 1 && token.str[0] == '{') bnest++;
+      else if (token.len == 1 && token.str[0] == '}') {
+        bnest--;
+        if (bnest == 0 && pnest == 0) {
+          token = token.next;
+          body_end = token;
+          break;
+        }
+      } else if (token.len == 1 && token.str[0] == ';' && pnest == 0 && bnest == 0) {
+        token = token.next;
+        body_end = token;
+        break;
+      }
+      token = token.next;
+    }
+  }
+
+  Node* block = null;
+  NodeList* stmts = null;
+  if (!is_top_level) {
+    block = cast(Node*) calloc(1, Node.sizeof);
+    block.kind = NodeKind.NK_block;
+    stmts = &block.statements;
+  }
+
+  Token* saved_token = token;
+  for (int idx = start_val; idx < end_val; idx++) {
+    Token* iter_tokens = copy_tokens_subst_int(body_start, body_end, var_tok, idx);
+    if (!iter_tokens) continue;
+    Token* tail = iter_tokens;
+    while (tail.next) {
+      tail = tail.next;
+    }
+    tail.next = saved_token;
+    token = iter_tokens;
+    while (token && token != saved_token) {
+      if (is_top_level) {
+        parse_top_level();
+      } else {
+        stmts = push_back(stmts, stmt());
+      }
+    }
+    token = saved_token;
+  }
+
+  return block;
 }
 
 /**
@@ -1416,12 +1575,12 @@ bool is_decl_statement() {
     tok = tok.next;
   }
   while (tok && tok.len == 1 && tok.str[0] == '[') {
+    int bnest = 1;
     tok = tok.next;
-    if (tok && (tok.kind == TokenKind.TK_num || tok.kind == TokenKind.TK_identifier)) tok = tok.next;
-    if (tok && tok.len == 1 && tok.str[0] == ']') {
+    while (tok && tok.kind != TokenKind.TK_eof && bnest > 0) {
+      if (tok.len == 1 && tok.str[0] == '[') bnest++;
+      else if (tok.len == 1 && tok.str[0] == ']') bnest--;
       tok = tok.next;
-    } else {
-      break;
     }
   }
   return tok && tok.kind == TokenKind.TK_identifier;
@@ -1761,6 +1920,12 @@ Node* stmt() {
     dummy.kind = NodeKind.NK_block;
     return dummy;
   }
+  if (is_token("enum")) {
+    parse_enum();
+    Node* dummy = cast(Node*) calloc(1, Node.sizeof);
+    dummy.kind = NodeKind.NK_block;
+    return dummy;
+  }
   if (is_token("static")) {
     if (token.next && token.next.len == 6 && strncmp(token.next.str, "assert", 6) == 0) {
       parse_static_assert();
@@ -1771,7 +1936,10 @@ Node* stmt() {
     if (token.next && token.next.len == 2 && strncmp(token.next.str, "if", 2) == 0) {
       return parse_static_if(false);
     }
-    error_at(token.str, "static assert or static if expected");
+    if (token.next && token.next.len == 7 && strncmp(token.next.str, "foreach", 7) == 0) {
+      return parse_static_foreach(false);
+    }
+    error_at(token.str, "static assert, static if, or static foreach expected");
   }
   if (is_token("version")) {
     return parse_version(false);
@@ -2170,12 +2338,12 @@ bool is_type_expression_start(Token* tok) {
     t = t.next;
   }
   while (t && t.len == 1 && t.str[0] == '[') {
+    int bnest = 1;
     t = t.next;
-    if (t && (t.kind == TokenKind.TK_num || t.kind == TokenKind.TK_identifier)) t = t.next;
-    if (t && t.len == 1 && t.str[0] == ']') {
+    while (t && t.kind != TokenKind.TK_eof && bnest > 0) {
+      if (t.len == 1 && t.str[0] == '[') bnest++;
+      else if (t.len == 1 && t.str[0] == ']') bnest--;
       t = t.next;
-    } else {
-      break;
     }
   }
   return t && t.len == 1 && (t.str[0] == '.' || t.str[0] == '(');
@@ -2440,7 +2608,7 @@ void parse_enum() {
       Token* mem_tok = consume_ident();
       if (!mem_tok) error_at(token.str, "member name expected");
       if (consume("=")) {
-        next_val = expect_number();
+        next_val = eval_const_expr(expr());
       }
       char* mem_name = cast(char*) calloc(1, mem_tok.len + 1);
       memcpy(mem_name, mem_tok.str, mem_tok.len);
@@ -2450,12 +2618,19 @@ void parse_enum() {
     }
     return;
   }
+
+  // Optional explicit type for manifest constant: enum int X = expr;
+  if (is_type_name(token.str, token.len) && token.next && token.next.kind == TokenKind.TK_identifier &&
+      token.next.next && token.next.next.len == 1 && token.next.next.str[0] == '=') {
+    Type ignored_t;
+    parse_type(&ignored_t);
+  }
   
   Token* name_tok = consume_ident();
   if (!name_tok) error_at(token.str, "enum name or '{' expected");
   
   if (consume("=")) {
-    int val = expect_number();
+    int val = eval_const_expr(expr());
     expect(";");
     char* name = cast(char*) calloc(1, name_tok.len + 1);
     memcpy(name, name_tok.str, name_tok.len);
@@ -2473,7 +2648,7 @@ void parse_enum() {
     Token* mem_tok = consume_ident();
     if (!mem_tok) error_at(token.str, "member name expected");
     if (consume("=")) {
-      next_val = expect_number();
+      next_val = eval_const_expr(expr());
     }
     char* mem_name = cast(char*) calloc(1, mem_tok.len + 1);
     memcpy(mem_name, mem_tok.str, mem_tok.len);
@@ -2590,7 +2765,11 @@ void parse_top_level() {
       parse_static_if(true);
       return;
     }
-    error_at(token.str, "static assert or static if expected");
+    if (token.next && token.next.len == 7 && strncmp(token.next.str, "foreach", 7) == 0) {
+      parse_static_foreach(true);
+      return;
+    }
+    error_at(token.str, "static assert, static if, or static foreach expected");
   }
   if (is_token("version")) {
     parse_version(true);

@@ -2,6 +2,7 @@ module d2qbe.app;
 
 import d2qbe.codegen;
 import d2qbe.config;
+import d2qbe.ctfe;
 import d2qbe.parse;
 import d2qbe.tokenize;
 import d2qbe.c_declarations;
