@@ -376,27 +376,9 @@ flowchart LR
 
 ---
 
-### 9.11 `extern(C++)` Classes & Interfaces
-* **Dependencies**: Phase 9.6 (Qualifiers, Function Pointers, full primitives).
-* **Syntax**: `extern(C++) interface IShape { int area(); }`, `extern(C++) class Rect : IShape { override int area() { ... } }`.
-* **Audit of Current State**: `parse_type()` and `parse_top_level()` hardcode `extern(C)` (`tok.len == 1 && tok.str[0] == 'C'`). No `class`, `interface`, `override`, `super`, or vtable dispatch exists.
-* **Touch Points**:
-  * `source/d2qbe/tokenize.d`: Add keywords `class`, `interface`, `override`, `final`, `abstract`, `super`. (Note: `++` is already a single `TK_reserved` token `"++"`; `extern(C++)` tokenizes as `extern`, `(`, `C`, `++`, `)`.)
-  * `source/d2qbe/config.d`: Add `MAX_CLASSES = 50`, `MAX_VTABLE_SLOTS = 32`.
-  * `source/d2qbe/parse.d`:
-    * Accept `extern(C++)` in `parse_top_level()` and `parse_type()`.
-    * Add `ClassType` table (inheriting fields + vtable slot list from base class/interfaces, tracking `is_interface`, `base_name`, `vtable_methods[]`).
-    * Register class/interface names as reference types (`is_class_ref = true`, pointer-sized on stack/params; `new` is disallowed under `-betterC` — instances are constructed via stack/malloc/placement or `extern(C++)` factory functions).
-    * Parse `class Name : Base { ... }` and `interface Name { ... }`, populating vtable slots (`override` replaces base slot; new virtual methods append).
-  * `source/d2qbe/codegen.d`:
-    * Emit static vtable globals: `data $__vtable_<Class> = { <addr_t> $method0, ... }`.
-    * Class layout: offset `0` holds hidden `__vptr` (`target_pointer_size()`), followed by base fields, then derived fields. Initialize `__vptr` in constructors (and provide a helper/placement init path).
-    * Virtual method calls: load `__vptr` from `obj`, load function pointer at `slot * target_pointer_size()`, emit indirect `call %fn(<addr_t> %obj, args...)`. Non-virtual (`final`) calls dispatch directly.
-    * Support `extern(C++)` symbol mangling subset for interop with C++ object files.
-* **Self-Hosting Notes**: Keep `StructType` and `ClassType` cleanly separated so existing compiler structs retain zero-overhead value semantics (no hidden `__vptr`).
-* **TDD Verification**:
-  * Unit tests: `extern(C++)` token parsing, vtable slot inheritance/override layout, `ClassType` field offsets (starting after `__vptr`).
-  * Integration (`test/run.sh`): `extern(C++) interface` + two implementing `extern(C++) class`es with polymorphic virtual dispatch through base pointer, `override` calling derived method, `final` direct call, and `Wasm32` vtable layout check.
+### 9.11 `extern(C++)` Classes & Interfaces (Out of Scope)
+* **Status**: Explicitly excluded from `d2qbe`'s roadmap (not planned for implementation).
+* **Rationale**: `d2qbe` focuses on idiomatic value-oriented `-betterC` D (structs, slices, templates, CTFE, ranges, delegates) without C++ class/vtable ABI complexity.
 
 
 

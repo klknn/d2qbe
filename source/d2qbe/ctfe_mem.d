@@ -1,0 +1,329 @@
+module d2qbe.ctfe_mem;
+
+import d2qbe.c_declarations;
+import d2qbe.config;
+import d2qbe.parse;
+import d2qbe.tokenize;
+
+enum CtfeValKind {
+  CV_void,
+  CV_int,
+  CV_ptr,
+  CV_struct,
+}
+
+struct CtfeValue {
+  CtfeValKind kind;
+  int int_val;
+  char* ptr_val;
+  int struct_size;
+  Type type;
+}
+
+struct CtfeLValue {
+  char* addr;
+  Type type;
+}
+
+struct CtfeVar {
+  const(char)* name;
+  int name_len;
+  Type type;
+  bool is_ref;
+  char* storage;
+  int storage_size;
+  bool owns_storage;
+}
+
+enum CtfeFlow {
+  FlowNone,
+  FlowReturn,
+  FlowBreak,
+  FlowContinue,
+}
+
+struct CtfeFrame {
+  CtfeVar[MAX_CTFE_LOCALS] locals;
+  int locals_count;
+  CtfeFlow flow;
+  CtfeValue ret_val;
+  int depth;
+}
+
+int ctfe_steps = 0;
+bool ctfe_failed = false;
+char[256] ctfe_error_msg;
+
+void ctfe_set_error(const(char)* msg) {
+  if (!ctfe_failed) {
+    ctfe_failed = true;
+    snprintf(&ctfe_error_msg[0], 256, "%s", msg);
+  }
+}
+
+bool ctfe_step() {
+  if (ctfe_failed) return false;
+  ctfe_steps++;
+  if (ctfe_steps > MAX_CTFE_STEPS) {
+    ctfe_set_error("CTFE step limit exceeded");
+    return false;
+  }
+  return true;
+}
+
+bool ctfe_is_truthy(CtfeValue* v) {
+  if (v.kind == CtfeValKind.CV_ptr) return v.ptr_val != null;
+  return v.int_val != 0;
+}
+
+void ctfe_init_int_type(Type* t) {
+  t.name = "int";
+  t.ptr_depth = 0;
+  t.array_dims = 0;
+  t.is_slice = false;
+  t.is_ref = false;
+  t.fn_type_id = 0;
+  for (int i = 0; i < 5; i++) {
+    t.array_sizes[i] = 0;
+  }
+}
+
+void ctfe_make_int(int v, CtfeValue* out_val) {
+  out_val.kind = CtfeValKind.CV_int;
+  out_val.int_val = v;
+  out_val.ptr_val = null;
+  out_val.struct_size = 0;
+  ctfe_init_int_type(&out_val.type);
+}
+
+void ctfe_make_void(CtfeValue* out_val) {
+  out_val.kind = CtfeValKind.CV_void;
+  out_val.int_val = 0;
+  out_val.ptr_val = null;
+  out_val.struct_size = 0;
+  ctfe_init_int_type(&out_val.type);
+  out_val.type.name = "void";
+}
+
+void ctfe_make_ptr(char* p, Type* t, CtfeValue* out_val) {
+  out_val.kind = CtfeValKind.CV_ptr;
+  out_val.int_val = 0;
+  out_val.ptr_val = p;
+  out_val.struct_size = 0;
+  out_val.type = *t;
+}
+
+bool ctfe_is_struct_type(Type* t) {
+  if (!t || !t.name) return false;
+  if (t.ptr_depth > 0 || t.array_dims > 0 || t.is_slice) return false;
+  return find_struct(t.name) != null;
+}
+
+void ctfe_pop_array_dim(Type* t) {
+  for (int i = 0; i < t.array_dims - 1; i++) {
+    t.array_sizes[i] = t.array_sizes[i + 1];
+  }
+  t.array_sizes[t.array_dims - 1] = 0;
+  t.array_dims--;
+}
+
+int ctfe_elem_size(Type* t) {
+  if (t.ptr_depth > 0) {
+    Type elem = *t;
+    elem.ptr_depth--;
+    return get_type_size(&elem);
+  }
+  if (t.array_dims > 0) {
+    Type elem = *t;
+    ctfe_pop_array_dim(&elem);
+    return get_type_size(&elem);
+  }
+  return 1;
+}
+
+bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
+  if (!addr) {
+    ctfe_set_error("null pointer dereference in CTFE");
+    return false;
+  }
+  if (t.ptr_depth > 0) {
+    char** pp = cast(char**) addr;
+    ctfe_make_ptr(*pp, t, out_val);
+    return true;
+  }
+  if (t.array_dims > 0) {
+    ctfe_make_ptr(addr, t, out_val);
+    return true;
+  }
+  if (ctfe_is_struct_type(t)) {
+    StructType* st = find_struct(t.name);
+    int sz = st.size > 0 ? st.size : 1;
+    char* copy_buf = cast(char*) calloc(1, sz);
+    memcpy(copy_buf, addr, sz);
+    out_val.kind = CtfeValKind.CV_struct;
+    out_val.int_val = 0;
+    out_val.ptr_val = copy_buf;
+    out_val.struct_size = sz;
+    out_val.type = *t;
+    return true;
+  }
+  int sz = get_type_size(t);
+  int iv = 0;
+  if (sz == 1) {
+    if (strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "bool") == 0) {
+      iv = cast(int) (*(cast(ubyte*) addr));
+    } else {
+      iv = cast(int) (*addr);
+    }
+  } else if (sz == 2) {
+    iv = cast(int) (*(cast(ushort*) addr));
+  } else {
+    iv = *(cast(int*) addr);
+  }
+  ctfe_make_int(iv, out_val);
+  out_val.type = *t;
+  return true;
+}
+
+bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
+  if (!addr) {
+    ctfe_set_error("null pointer write in CTFE");
+    return false;
+  }
+  if (t.ptr_depth > 0) {
+    char** pp = cast(char**) addr;
+    *pp = val.ptr_val;
+    return true;
+  }
+  if (ctfe_is_struct_type(t)) {
+    StructType* st = find_struct(t.name);
+    if (val.kind != CtfeValKind.CV_struct || !val.ptr_val) {
+      ctfe_set_error("expected struct value in CTFE assignment");
+      return false;
+    }
+    int sz = st.size > 0 ? st.size : 1;
+    memcpy(addr, val.ptr_val, sz);
+    return true;
+  }
+  int sz = get_type_size(t);
+  if (sz == 1) {
+    *addr = (strcmp(t.name, "bool") == 0) ? (val.int_val != 0 ? 1 : 0) : cast(char) val.int_val;
+  } else if (sz == 2) {
+    *(cast(ushort*) addr) = cast(ushort) val.int_val;
+  } else {
+    *(cast(int*) addr) = val.int_val;
+  }
+  return true;
+}
+
+CtfeVar* ctfe_find_var(CtfeFrame* frame, const(Token)* ident) {
+  if (!frame || !ident) return null;
+  for (int i = frame.locals_count - 1; i >= 0; i--) {
+    if (frame.locals[i].name_len == ident.len &&
+        strncmp(frame.locals[i].name, ident.str, ident.len) == 0) {
+      return &frame.locals[i];
+    }
+  }
+  return null;
+}
+
+CtfeVar* ctfe_find_var_by_cstr(CtfeFrame* frame, const(char)* name) {
+  if (!frame || !name) return null;
+  int len = cast(int) strlen(name);
+  for (int i = frame.locals_count - 1; i >= 0; i--) {
+    if (frame.locals[i].name_len == len &&
+        strncmp(frame.locals[i].name, name, len) == 0) {
+      return &frame.locals[i];
+    }
+  }
+  return null;
+}
+
+CtfeVar* ctfe_add_var(CtfeFrame* frame, const(Token)* ident, Type* t, bool is_ref, char* ref_addr) {
+  if (frame.locals_count >= MAX_CTFE_LOCALS) {
+    ctfe_set_error("too many local variables in CTFE frame");
+    return null;
+  }
+  CtfeVar* v = &frame.locals[frame.locals_count++];
+  if (ident) {
+    v.name = ident.str;
+    v.name_len = ident.len;
+  } else {
+    v.name = null;
+    v.name_len = 0;
+  }
+  v.type = *t;
+  v.type.is_ref = is_ref;
+  v.is_ref = is_ref;
+  if (is_ref) {
+    v.storage = ref_addr;
+    v.storage_size = 0;
+    v.owns_storage = false;
+  } else {
+    int sz = get_type_size(t);
+    int alloc_sz = sz < 8 ? 8 : sz;
+    v.storage = cast(char*) calloc(1, alloc_sz);
+    v.storage_size = alloc_sz;
+    v.owns_storage = true;
+  }
+  return v;
+}
+
+void ctfe_pop_locals(CtfeFrame* frame, int target_count) {
+  while (frame.locals_count > target_count) {
+    frame.locals_count--;
+    if (frame.locals[frame.locals_count].owns_storage && frame.locals[frame.locals_count].storage) {
+      free(frame.locals[frame.locals_count].storage);
+      frame.locals[frame.locals_count].storage = null;
+    }
+  }
+}
+
+int ctfe_count_defun_params(Node* fn) {
+  int n = 0;
+  while (n < MAX_PARAM_SIZE && fn.params_types[n].name != null) {
+    n++;
+  }
+  return n;
+}
+
+Node* ctfe_find_defun(const(char)* name, int name_len, int arg_count) {
+  Node* fallback = null;
+  for (int i = 0; i < code_count; i++) {
+    Node* n = code[i];
+    if (!n || n.kind != NodeKind.NK_defun || !n.ident) continue;
+    if (n.ident.len == name_len && strncmp(n.ident.str, name, name_len) == 0) {
+      if (ctfe_count_defun_params(n) == arg_count) {
+        if (!n.is_decl_only) return n;
+        fallback = n;
+      }
+    }
+  }
+  return fallback;
+}
+
+unittest {
+  init_types();
+  CtfeFrame frame;
+  frame.locals_count = 0;
+  Type int_t;
+  ctfe_init_int_type(&int_t);
+
+  Token tok;
+  tok.str = cast(char*) "x";
+  tok.len = 1;
+  CtfeVar* v = ctfe_add_var(&frame, &tok, &int_t, false, null);
+  assert(v != null && ctfe_find_var(&frame, &tok) == v);
+
+  CtfeValue wv;
+  ctfe_make_int(42, &wv);
+  assert(ctfe_is_truthy(&wv));
+  assert(ctfe_write_mem(v.storage, &v.type, &wv));
+
+  CtfeValue rv;
+  assert(ctfe_read_mem(v.storage, &v.type, &rv));
+  assert(rv.kind == CtfeValKind.CV_int && rv.int_val == 42);
+
+  ctfe_pop_locals(&frame, 0);
+  assert(frame.locals_count == 0);
+}
