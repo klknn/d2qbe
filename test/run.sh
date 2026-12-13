@@ -109,6 +109,7 @@ assert_v2 0 "$(cat test/dowhile_test.d)"
 assert_v2 0 "$(cat test/goto_test.d)"
 assert_v2 0 "$(cat test/qualifiers_test.d)"
 assert_v2 0 "$(cat test/fnptr_test.d)"
+assert_v2 0 "$(cat test/static_local_test.d)"
 
 # ==============================================================================
 # Famous Snippets (Collatz, Primes, Queen, Switch, Multidim, Template)
@@ -136,7 +137,7 @@ assert_compile_fail "extern(C) int main() { int x = 3; switch (x) { case 3: x = 
 # Reference Compiler Verification (LDC)
 # ==============================================================================
 echo "Running LDC reference compiler verification on all test files..."
-for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d; do
+for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d; do
   echo "Verifying $test_file with LDC..."
   ldc2 $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
   actual_ldc="$?"

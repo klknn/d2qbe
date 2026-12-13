@@ -97,11 +97,17 @@ void get_global_type(const(Token)* ident, Type* out_type) {
 struct LocalVar {
   const(char)* name;
   Type type;
+  const(char)* static_label;
 }
 
 LocalVar[MAX_LOCALS] locals;
 int locals_count = 0;
 Node* current_fn;
+
+Node*[MAX_LOCALS] pending_static_locals;
+const(char)*[MAX_LOCALS] pending_static_labels;
+int pending_static_locals_count = 0;
+int static_local_counter = 0;
 
 char qbe_address_type() {
   return target_layout == TargetLayout.Wasm32 ? 'w' : 'l';
@@ -233,6 +239,7 @@ void add_local(const(Token)* ident, Type* type) {
   memcpy(name, ident.str, ident.len);
   locals[locals_count].name = name;
   locals[locals_count].type = *type;
+  locals[locals_count].static_label = null;
   const(char)* type_name = type.name;
   if (!type_name) type_name = "null";
   printf("# DEBUG: add_local '%.*s' type '%s' ptr_depth=%d array_dims=%d is_slice=%d outer_size=%d\n",
@@ -269,6 +276,15 @@ bool get_local_type_silent(const(char)* name, Type* out_type) {
     }
   }
   return false;
+}
+
+const(char)* get_local_static_label(const(Token)* ident) {
+  for (int i = 0; i < locals_count; i++) {
+    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
+      return locals[i].static_label;
+    }
+  }
+  return null;
 }
 
 Member* find_member_by_token(StructType* st, const(Token)* ident) {
@@ -434,6 +450,23 @@ void collect_locals(Node* node) {
       node.type = inferred;
     }
     add_local(node.ident, &node.type);
+    if (node.is_static) {
+      char[128] sbuf;
+      const(char)* fn_name = (current_fn && current_fn.mangled_name) ? current_fn.mangled_name : "fn";
+      snprintf(&sbuf[0], 128, "__static_%s_%.*s_%d", fn_name, node.ident.len, node.ident.str, static_local_counter++);
+      char* slabel = cast(char*) calloc(1, strlen(&sbuf[0]) + 1);
+      strcpy(slabel, &sbuf[0]);
+      for (int i = 0; i < locals_count; i++) {
+        if (strlen(locals[i].name) == node.ident.len && strncmp(locals[i].name, node.ident.str, node.ident.len) == 0) {
+          locals[i].static_label = slabel;
+          break;
+        }
+      }
+      assert(pending_static_locals_count < MAX_LOCALS, "pending_static_locals overflow");
+      pending_static_locals[pending_static_locals_count] = node;
+      pending_static_labels[pending_static_locals_count] = slabel;
+      pending_static_locals_count++;
+    }
   }
   else if (node.kind == NodeKind.NK_assign && node.lhs.kind == NodeKind.NK_lvar) {
     if (!is_global(node.lhs.ident) && !has_local(node.lhs.ident)) {
@@ -1239,12 +1272,17 @@ int gen_addr(Node* node) {
     if (!is_local(node.ident) && is_global(node.ident)) {
       printf("  %%t%d =%c copy $%.*s\n", res, address_type, node.ident.len, node.ident.str);
     } else {
-      Type t;
-      get_local_type(node.ident, &t);
-      if (t.is_ref) {
-        printf("  %%t%d =l loadl %%%.*s_addr\n", res, node.ident.len, node.ident.str);
+      const(char)* slabel = get_local_static_label(node.ident);
+      if (slabel != null) {
+        printf("  %%t%d =%c copy $%s\n", res, address_type, slabel);
       } else {
-        printf("  %%t%d =%c copy %%%.*s_addr\n", res, address_type, node.ident.len, node.ident.str);
+        Type t;
+        get_local_type(node.ident, &t);
+        if (t.is_ref) {
+          printf("  %%t%d =l loadl %%%.*s_addr\n", res, node.ident.len, node.ident.str);
+        } else {
+          printf("  %%t%d =%c copy %%%.*s_addr\n", res, address_type, node.ident.len, node.ident.str);
+        }
       }
     }
     set_reg_type(res, address_type);
@@ -1799,6 +1837,9 @@ int gen(Node* node) {
       }
     }
   if (node.kind == NodeKind.NK_var_decl) {
+      if (node.is_static) {
+        return 0;
+      }
       if (node.lhs) {
         Type t;
         get_local_type(node.ident, &t);
@@ -2474,6 +2515,7 @@ int gen(Node* node) {
       active_raii_stack_count = 0;
       
       locals_count = 0;
+      pending_static_locals_count = 0;
       for (int i = 0; node.params[i]; ++i) {
         add_local(node.params[i], &node.params_types[i]);
       }
@@ -2511,6 +2553,7 @@ int gen(Node* node) {
       
       // Emit stack allocations for all variables and parameters
       for (int i = 0; i < locals_count; ++i) {
+        if (locals[i].static_label != null) continue;
         Type t = locals[i].type;
         int size = t.is_ref ? target_pointer_size() : get_type_size(&t);
         int align_ = t.is_ref ? target_pointer_size() : get_type_alignment(&t);
@@ -2548,6 +2591,41 @@ int gen(Node* node) {
         printf("  ret\n");
       }
       printf("}\n");
+      for (int i = 0; i < pending_static_locals_count; ++i) {
+        Node* snode = pending_static_locals[i];
+        const(char)* slabel = pending_static_labels[i];
+        int ssize = get_type_size(&snode.type);
+        printf("data $%s = ", slabel);
+        if (snode.lhs) {
+          if (snode.lhs.kind == NodeKind.NK_num ||
+              (snode.lhs.kind == NodeKind.NK_sub && snode.lhs.lhs && snode.lhs.rhs &&
+               snode.lhs.lhs.kind == NodeKind.NK_num && snode.lhs.rhs.kind == NodeKind.NK_num)) {
+            int init_val = (snode.lhs.kind == NodeKind.NK_num) ? snode.lhs.val : (snode.lhs.lhs.val - snode.lhs.rhs.val);
+            char c = 'w';
+            if (snode.type.ptr_depth > 0 || snode.type.fn_type_id > 0) {
+              c = qbe_address_type();
+            } else if (is_64bit_int_type(&snode.type)) {
+              c = 'l';
+            } else if (ssize == 1) {
+              c = 'b';
+            } else if (ssize == 2) {
+              c = 'h';
+            }
+            printf("{ %c %d }\n", c, init_val);
+          } else if (snode.lhs.kind == NodeKind.NK_float_num) {
+            char c = (strcmp(snode.type.name, "float") == 0) ? 's' : 'd';
+            int lit_len = snode.lhs.ident.len;
+            if (lit_len > 0 && (snode.lhs.ident.str[lit_len - 1] == 'f' || snode.lhs.ident.str[lit_len - 1] == 'F')) {
+              lit_len--;
+            }
+            printf("{ %c %c_%.*s }\n", c, c, lit_len, snode.lhs.ident.str);
+          } else {
+            printf("{ z %d }\n", ssize);
+          }
+        } else {
+          printf("{ z %d }\n", ssize);
+        }
+      }
       return 0;
     }
   if (node.kind == NodeKind.NK_add) {

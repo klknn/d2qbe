@@ -719,6 +719,7 @@ struct Node {
   bool is_decl_only; // for NodeKind.NK_defun
   bool is_variadic; // for NodeKind.NK_defun
   bool is_extern_c; // for NodeKind.NK_defun
+  bool is_static; // for static local NodeKind.NK_var_decl
   char* mangled_name; // for NodeKind.NK_defun
 }
 
@@ -1917,7 +1918,31 @@ Node* stmt() {
     if (token.next && token.next.len == 2 && strncmp(token.next.str, "if", 2) == 0) {
       return parse_static_if(false);
     }
-    error_at(token.str, "static assert or static if expected");
+    expect("static");
+    Type t;
+    if (consume("auto")) {
+      t.name = "auto";
+      t.ptr_depth = 0;
+      t.array_dims = 0;
+      t.is_slice = false;
+      t.is_ref = false;
+      t.fn_type_id = 0;
+    } else {
+      parse_type(&t);
+    }
+    Token* ident = consume_ident();
+    if (!ident) {
+      error_at(token.str, "variable name expected after static");
+    }
+    Node* node = new_node(NodeKind.NK_var_decl);
+    node.type = t;
+    node.ident = ident;
+    node.is_static = true;
+    if (consume("=")) {
+      node.lhs = expr();
+    }
+    expect(";");
+    return node;
   }
   if (is_token("version")) {
     return parse_version(false);
@@ -3453,4 +3478,13 @@ unittest {
   FnType* ft = get_fn_type(fpn.type.fn_type_id);
   assert(ft != null && ft.num_params == 2);
   assert(strcmp(ft.return_type.name, "int") == 0);
+
+  // Test Phase 9.6 Slice 7: static local variable parsing
+  user_input = cast(char*) "static int counter = 10;";
+  token = tokenize(user_input);
+  Node* sl = stmt();
+  assert(sl != null && sl.kind == NodeKind.NK_var_decl);
+  assert(sl.is_static);
+  assert(strcmp(sl.type.name, "int") == 0);
+  assert(sl.lhs != null && sl.lhs.kind == NodeKind.NK_num && sl.lhs.val == 10);
 }
