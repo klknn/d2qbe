@@ -7,12 +7,6 @@ import d2qbe.ast;
 import d2qbe.parse;
 import d2qbe.tokenize;
 
-bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val);
-bool ctfe_exec_stmt(CtfeFrame* frame, Node* node);
-bool ctfe_call_defun(Node* fn, CtfeFrame* caller_frame, NodeList* arg_nodes,
-                     char* this_ptr, const(char)* this_struct_name,
-                     int depth, CtfeValue* out_val);
-
 // --- Lvalue evaluation ---
 
 bool ctfe_lvalue_var(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
@@ -614,10 +608,9 @@ void ctfe_reset_test_state() {
   }
 }
 
+// Test 1: recursive fib(10) == 55
 unittest {
   int res = 0;
-
-  // Test 1: recursive fib(10) == 55
   ctfe_reset_test_state();
   user_input = cast(char*) "int fib(int n) { if (n <= 1) return n; return fib(n - 1) + fib(n - 2); }";
   token = tokenize(user_input);
@@ -625,8 +618,12 @@ unittest {
   user_input = cast(char*) "fib(10)";
   token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 55);
+  ctfe_reset_test_state();
+}
 
-  // Test 2: loop-based sum(10) == 55 and gcd(48, 18) == 6
+// Test 2: loop-based sum(10) == 55 and gcd(48, 18) == 6
+unittest {
+  int res = 0;
   ctfe_reset_test_state();
   user_input = cast(char*) "int sum(int n) { int s = 0; for (int i = 1; i <= n; i++) { s += i; } return s; } int gcd(int a, int b) { while (b != 0) { int t = a % b; a = b; b = t; } return a; }";
   token = tokenize(user_input);
@@ -637,8 +634,12 @@ unittest {
   user_input = cast(char*) "gcd(48, 18)";
   token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 6);
+  ctfe_reset_test_state();
+}
 
-  // Test 3: struct mutation & member function in CTFE
+// Test 3: struct mutation & member function in CTFE
+unittest {
+  int res = 0;
   ctfe_reset_test_state();
   user_input = cast(char*) "struct Counter { int v; void add(int d) { this.v += d; } } int run_counter() { Counter c; c.v = 10; c.add(5); c.add(7); return c.v; }";
   token = tokenize(user_input);
@@ -646,8 +647,12 @@ unittest {
   user_input = cast(char*) "run_counter()";
   token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 22);
+  ctfe_reset_test_state();
+}
 
-  // Test 4: local static array mutation, .length, and pointer arithmetic in CTFE
+// Test 4: local static array mutation, .length, and pointer arithmetic in CTFE
+unittest {
+  int res = 0;
   ctfe_reset_test_state();
   user_input = cast(char*) "int arr_sum() { int[4] a; a[0] = 3; a[1] = 4; a[2] = 5; a[3] = 6; int* p = &a[0]; int s = 0; for (int i = 0; i < a.length; i++) s += *(p + i); return s; }";
   token = tokenize(user_input);
@@ -655,8 +660,12 @@ unittest {
   user_input = cast(char*) "arr_sum()";
   token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 18);
+  ctfe_reset_test_state();
+}
 
-  // Test 5: ref parameter mutation, switch, break/continue, short-circuit &&/||, ternary, casts
+// Test 5: ref parameter mutation, switch, break/continue, short-circuit &&/||, ternary, casts
+unittest {
+  int res = 0;
   ctfe_reset_test_state();
   user_input = cast(char*) "void bump(ref int x) { x += 3; } int test_ctrl(int k) { int a = 7; bump(a); int r = 0; switch (k) { case 1: r = a; break; default: r = 99; break; } int z = 0; if (z != 0 && (10 / z) == 1) return -1; return (r == 10) ? cast(int)(cast(ubyte)260) : 0; }";
   token = tokenize(user_input);
@@ -664,8 +673,12 @@ unittest {
   user_input = cast(char*) "test_ctrl(1)";
   token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 4);
+  ctfe_reset_test_state();
+}
 
-  // Test 6: cycle-limit, recursion-limit, div-by-zero, and extern(C) guards
+// Test 6: cycle-limit, recursion-limit, div-by-zero, and extern(C) guards
+unittest {
+  int res = 0;
   ctfe_reset_test_state();
   user_input = cast(char*) "int inf() { while (1) {} return 0; } int deep(int n) { return deep(n + 1); } int divz() { return 1 / 0; } extern(C) int ext_f();";
   token = tokenize(user_input);
@@ -674,8 +687,11 @@ unittest {
   user_input = cast(char*) "deep(0)"; token = tokenize(user_input); assert(!ctfe_try_eval(expr(), &res));
   user_input = cast(char*) "divz()"; token = tokenize(user_input); assert(!ctfe_try_eval(expr(), &res));
   user_input = cast(char*) "ext_f()"; token = tokenize(user_input); assert(!ctfe_try_eval(expr(), &res));
+  ctfe_reset_test_state();
+}
 
-  // Test 7: enum, static assert, static if, and static foreach integration in parser
+// Test 7: enum, static assert, static if, and static foreach integration in parser
+unittest {
   ctfe_reset_test_state();
   user_input = cast(char*) "int sq(int x) { return x * x; } enum S5 = sq(5); static assert(S5 == 25); static if (sq(3) == 9) { int ok_fn() { return 1; } } else { int bad_fn() { return 0; } } static foreach (k; 0 .. 3) { static assert(sq(k) == k * k); }";
   token = tokenize(user_input);
@@ -685,6 +701,5 @@ unittest {
   assert(lookup_constant(&tS5, &s5_val) && s5_val == 25);
   assert(find_function("_D_ok_fn") != null);
   assert(find_function("_D_bad_fn") == null);
-
   ctfe_reset_test_state();
 }
