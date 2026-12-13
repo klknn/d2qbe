@@ -1,5 +1,6 @@
 module d2qbe.app;
 
+import d2qbe.codegen_state;
 import d2qbe.codegen;
 import d2qbe.config;
 import d2qbe.ctfe;
