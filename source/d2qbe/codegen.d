@@ -1377,6 +1377,43 @@ void emit_store(int val_reg, int addr_reg, Type* t) {
  */
 void copy_struct_members(const(char)* struct_name, int lhs_addr_reg, int rhs_addr_reg) {
   StructType* st = find_struct(struct_name);
+  if (st.is_union) {
+    char addr_t = qbe_address_type();
+    int off = 0;
+    while (off < st.size) {
+      int dst = lhs_addr_reg;
+      int src = rhs_addr_reg;
+      if (off > 0) {
+        dst = next_reg();
+        printf("  %%t%d =%c add %%t%d, %d\n", dst, addr_t, lhs_addr_reg, off);
+        set_reg_type(dst, addr_t);
+        src = next_reg();
+        printf("  %%t%d =%c add %%t%d, %d\n", src, addr_t, rhs_addr_reg, off);
+        set_reg_type(src, addr_t);
+      }
+      int rem = st.size - off;
+      if (rem >= 8) {
+        int v = next_reg();
+        printf("  %%t%d =l loadl %%t%d\n", v, src);
+        set_reg_type(v, 'l');
+        printf("  storel %%t%d, %%t%d\n", v, dst);
+        off = off + 8;
+      } else if (rem >= 4) {
+        int v = next_reg();
+        printf("  %%t%d =w loadw %%t%d\n", v, src);
+        set_reg_type(v, 'w');
+        printf("  storew %%t%d, %%t%d\n", v, dst);
+        off = off + 4;
+      } else {
+        int v = next_reg();
+        printf("  %%t%d =w loadub %%t%d\n", v, src);
+        set_reg_type(v, 'w');
+        printf("  storeb %%t%d, %%t%d\n", v, dst);
+        off = off + 1;
+      }
+    }
+    return;
+  }
   for (int i = 0; i < st.members_count; i++) {
     Member* m = &st.members[i];
     

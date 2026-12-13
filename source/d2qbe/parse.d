@@ -82,6 +82,7 @@ struct StructType {
   int members_count;
   int size;
   int alignment;
+  bool is_union;
 }
 
 StructType[MAX_STRUCTS] registered_structs;
@@ -1959,10 +1960,14 @@ Node* stmt() {
  * Parses a struct declaration and registers its type and layout.
  * EBNF: struct_decl = "struct" ident "{" (Type ident ";")* "}"
  */
-void parse_struct() {
-  expect("struct");
+void parse_struct_or_union(bool is_union) {
+  if (is_union) {
+    expect("union");
+  } else {
+    expect("struct");
+  }
   Token* name_tok = consume_ident();
-  if (!name_tok) error_at(token.str, "struct name expected");
+  if (!name_tok) error_at(token.str, is_union ? "union name expected" : "struct name expected");
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
   
@@ -1973,6 +1978,7 @@ void parse_struct() {
   st.members_count = 0;
   st.size = 0;
   st.alignment = 1;
+  st.is_union = is_union;
   
   expect("{");
   while (!consume("}")) {
@@ -2050,16 +2056,22 @@ void parse_struct() {
     int mem_size = get_type_size(&t);
     int mem_align = get_type_alignment(&t);
     
-    st.size = ((st.size + mem_align - 1) / mem_align) * mem_align;
-    
     Member m;
     m.name = mem_name;
     m.type = t;
-    m.offset = st.size;
+    if (is_union) {
+      m.offset = 0;
+      if (mem_size > st.size) {
+        st.size = mem_size;
+      }
+    } else {
+      st.size = ((st.size + mem_align - 1) / mem_align) * mem_align;
+      m.offset = st.size;
+      st.size = st.size + mem_size;
+    }
     
     assert(st.members_count < MAX_STRUCT_MEMBERS, "struct members overflow");
     st.members[st.members_count++] = m;
-    st.size = st.size + mem_size;
     if (mem_align > st.alignment) {
       st.alignment = mem_align;
     }
@@ -2069,6 +2081,14 @@ void parse_struct() {
   
   assert(registered_structs_count < MAX_STRUCTS, "registered_structs overflow");
   registered_structs[registered_structs_count++] = st;
+}
+
+void parse_struct() {
+  parse_struct_or_union(false);
+}
+
+void parse_union() {
+  parse_struct_or_union(true);
 }
 
 /**
@@ -2404,6 +2424,10 @@ char* resolve_template_instantiation(const(char)* base_name) {
           parse_struct();
           continue;
         }
+        if (is_token("union")) {
+          parse_union();
+          continue;
+        }
         if (is_token("enum")) {
           parse_enum();
           continue;
@@ -2575,6 +2599,10 @@ void parse_top_level() {
   }
   if (is_token("struct")) {
     parse_struct();
+    return;
+  }
+  if (is_token("union")) {
+    parse_union();
     return;
   }
   if (is_token("enum")) {
@@ -3183,4 +3211,19 @@ unittest {
   Node* pdc = stmt();
   assert(pdc != null && pdc.kind == NodeKind.NK_var_decl && strcmp(pdc.type.name, "dchar") == 0);
   assert(get_type_size(&pdc.type) == 4 && get_type_alignment(&pdc.type) == 4);
+
+  // Test Phase 9.6 Slice 2: union parsing and layout
+  registered_structs_count = 0;
+  user_input = cast(char*) "union U { char c; int i; long l; }";
+  token = tokenize(user_input);
+  program();
+  StructType* ut = find_struct("U");
+  assert(ut != null);
+  assert(ut.is_union);
+  assert(ut.members_count == 3);
+  assert(ut.members[0].offset == 0);
+  assert(ut.members[1].offset == 0);
+  assert(ut.members[2].offset == 0);
+  assert(ut.size == 8);
+  assert(ut.alignment == 8);
 }
