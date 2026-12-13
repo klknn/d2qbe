@@ -59,7 +59,9 @@ enum NodeKind {
   NK_scope_exit, // scope(exit) stmt;
   NK_scope_success, // scope(success) stmt;
   NK_scope_failure, // scope(failure) stmt;
-  NK_do_while, // do stmt while (expr)
+  NK_do_while, // do stmt while (expr);
+  NK_goto, // goto label;
+  NK_label, // label:
 }
 
 struct Type {
@@ -1843,6 +1845,22 @@ Node* stmt() {
     expect(";");
     return node;
   }
+  if (consume("goto")) {
+    Token* lbl = consume_ident();
+    if (!lbl) error_at(token.str, "label name expected after goto");
+    expect(";");
+    Node* node = new_node(NodeKind.NK_goto);
+    node.ident = lbl;
+    return node;
+  }
+  if (token.kind == TokenKind.TK_identifier && token.next &&
+      token.next.kind == TokenKind.TK_reserved && token.next.len == 1 && token.next.str[0] == ':') {
+    Token* lbl = consume_ident();
+    expect(":");
+    Node* node = new_node(NodeKind.NK_label);
+    node.ident = lbl;
+    return node;
+  }
   if (consume("return")) {
     Node* node = new_node(NodeKind.NK_return_);
     if (!consume(";")) {
@@ -1867,7 +1885,8 @@ Node* stmt() {
             error_at(token.str, "switch case fallthrough is disallowed; case must end with break, return, or continue");
           }
           check_terminator = true;
-        } else if (curr.value.kind == NodeKind.NK_break_ || curr.value.kind == NodeKind.NK_return_ || curr.value.kind == NodeKind.NK_continue_) {
+        } else if (curr.value.kind == NodeKind.NK_break_ || curr.value.kind == NodeKind.NK_return_ ||
+                   curr.value.kind == NodeKind.NK_continue_ || curr.value.kind == NodeKind.NK_goto) {
           check_terminator = false;
         }
       }
@@ -3246,4 +3265,14 @@ unittest {
   assert(dw != null && dw.kind == NodeKind.NK_do_while);
   assert(dw.then != null && dw.then.kind == NodeKind.NK_block);
   assert(dw.cond != null && dw.cond.kind == NodeKind.NK_lt_op);
+
+  // Test Phase 9.6 Slice 4: goto and label parsing
+  user_input = cast(char*) "goto end; end: x = 1;";
+  token = tokenize(user_input);
+  Node* gt = stmt();
+  assert(gt != null && gt.kind == NodeKind.NK_goto);
+  assert(gt.ident != null && gt.ident.len == 3 && strncmp(gt.ident.str, "end", 3) == 0);
+  Node* lb = stmt();
+  assert(lb != null && lb.kind == NodeKind.NK_label);
+  assert(lb.ident != null && lb.ident.len == 3 && strncmp(lb.ident.str, "end", 3) == 0);
 }

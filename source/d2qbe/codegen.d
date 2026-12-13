@@ -610,7 +610,8 @@ bool ends_with_return(Node* node) {
   if (!node) {
     return false;
   }
-  if (node.kind == NodeKind.NK_return_ || node.kind == NodeKind.NK_break_ || node.kind == NodeKind.NK_continue_) {
+  if (node.kind == NodeKind.NK_return_ || node.kind == NodeKind.NK_break_ ||
+      node.kind == NodeKind.NK_continue_ || node.kind == NodeKind.NK_goto) {
     return true;
   }
   if (node.kind == NodeKind.NK_block) {
@@ -2055,7 +2056,7 @@ int gen(Node* node) {
       NodeList* stmts = &node.statements;
       while (stmts) {
         if (stmts.value) {
-          if (stmts.value.kind == NodeKind.NK_case_ || stmts.value.kind == NodeKind.NK_default_) {
+          if (stmts.value.kind == NodeKind.NK_case_ || stmts.value.kind == NodeKind.NK_default_ || stmts.value.kind == NodeKind.NK_label) {
             dead = false;
           }
           if (!dead) {
@@ -2742,6 +2743,14 @@ int gen(Node* node) {
   if (node.kind == NodeKind.NK_default_) {
       int sw_id = current_break_id();
       printf("@switch%d_default\n", sw_id);
+      return 0;
+    }
+  if (node.kind == NodeKind.NK_goto) {
+      printf("  jmp @user_lbl_%.*s\n", node.ident.len, node.ident.str);
+      return 0;
+    }
+  if (node.kind == NodeKind.NK_label) {
+      printf("@user_lbl_%.*s\n", node.ident.len, node.ident.str);
       return 0;
     }
   assert(0);
