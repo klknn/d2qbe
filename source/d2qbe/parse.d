@@ -59,6 +59,7 @@ enum NodeKind {
   NK_scope_exit, // scope(exit) stmt;
   NK_scope_success, // scope(success) stmt;
   NK_scope_failure, // scope(failure) stmt;
+  NK_foreach, // foreach / foreach_reverse over array, slice, or range
 }
 
 struct Type {
@@ -1574,163 +1575,24 @@ Node* parse_foreach() {
     return outer_block;
   }
   
-  Node* arr_expr = start_expr;
-  
-  Node* arr_decl = null;
-  Node* arr_ref_len = null;
-  Node* arr_ref_elem = null;
-  
-  if (arr_expr.kind == NodeKind.NK_lvar) {
-    arr_ref_len = new_node(NodeKind.NK_lvar);
-    arr_ref_len.ident = arr_expr.ident;
-    
-    arr_ref_elem = new_node(NodeKind.NK_lvar);
-    arr_ref_elem.ident = arr_expr.ident;
-  } else {
-    char* arr_name = make_unique_name("__foreach_arr");
-    Token* arr_tok = make_fake_token(arr_name);
-    
-    arr_decl = new_node(NodeKind.NK_var_decl);
-    arr_decl.type.name = "auto";
-    arr_decl.type.ptr_depth = 0;
-    arr_decl.type.array_dims = 0;
-    arr_decl.type.is_slice = false;
-    arr_decl.ident = arr_tok;
-    arr_decl.lhs = arr_expr;
-    
-    arr_ref_len = new_node(NodeKind.NK_lvar);
-    arr_ref_len.ident = arr_tok;
-    
-    arr_ref_elem = new_node(NodeKind.NK_lvar);
-    arr_ref_elem.ident = arr_tok;
-  }
-  
-  char* len_name = make_unique_name("__foreach_len");
-  Token* len_tok = make_fake_token(len_name);
-  
-  Token* len_property_tok = make_fake_token("length");
-  Node* arr_len_node = new_node(NodeKind.NK_dot);
-  arr_len_node.lhs = arr_ref_len;
-  arr_len_node.ident = len_property_tok;
-  
-  Node* len_decl = new_node(NodeKind.NK_var_decl);
-  len_decl.type.name = "auto";
-  len_decl.type.ptr_depth = 0;
-  len_decl.type.array_dims = 0;
-  len_decl.type.is_slice = false;
-  len_decl.ident = len_tok;
-  len_decl.lhs = arr_len_node;
-  
-  char* idx_name = make_unique_name("__foreach_i");
-  Token* idx_tok = make_fake_token(idx_name);
-  
-  Node* idx_decl = new_node(NodeKind.NK_var_decl);
-  idx_decl.type.name = "auto";
-  idx_decl.type.ptr_depth = 0;
-  idx_decl.type.array_dims = 0;
-  idx_decl.type.is_slice = false;
-  idx_decl.ident = idx_tok;
-  
-  if (!is_reverse) {
-    Node* zero_node = new_node(NodeKind.NK_num);
-    zero_node.val = 0;
-    idx_decl.lhs = zero_node;
-  } else {
-    Node* len_var = new_node(NodeKind.NK_lvar);
-    len_var.ident = len_tok;
-    
-    Node* one_node = new_node(NodeKind.NK_num);
-    one_node.val = 1;
-    
-    Node* init_sub = new_node(NodeKind.NK_sub);
-    init_sub.lhs = len_var;
-    init_sub.rhs = one_node;
-    
-    idx_decl.lhs = init_sub;
-  }
-  
-  Node* cond_node = null;
-  if (!is_reverse) {
-    Node* idx_var_cond = new_node(NodeKind.NK_lvar);
-    idx_var_cond.ident = idx_tok;
-    
-    Node* len_var_cond = new_node(NodeKind.NK_lvar);
-    len_var_cond.ident = len_tok;
-    
-    cond_node = new_node(NodeKind.NK_lt_op);
-    cond_node.lhs = idx_var_cond;
-    cond_node.rhs = len_var_cond;
-  } else {
-    Node* zero_node_cond = new_node(NodeKind.NK_num);
-    zero_node_cond.val = 0;
-    
-    Node* idx_var_cond = new_node(NodeKind.NK_lvar);
-    idx_var_cond.ident = idx_tok;
-    
-    cond_node = new_node(NodeKind.NK_le);
-    cond_node.lhs = zero_node_cond;
-    cond_node.rhs = idx_var_cond;
-  }
-  
-  Node* idx_var_adv = new_node(NodeKind.NK_lvar);
-  idx_var_adv.ident = idx_tok;
-  
-  Node* advance_node = new_node(!is_reverse ? NodeKind.NK_post_inc : NodeKind.NK_post_dec);
-  advance_node.lhs = idx_var_adv;
-  
-  Node* body_block = new_node(NodeKind.NK_block);
-  NodeList* body_stmts = &body_block.statements;
-  
+  Node* node = new_node(NodeKind.NK_foreach);
+  node.lhs = start_expr;
+  node.then = loop_body;
+  node.val = is_reverse ? 1 : 0;
+  node.ident = ident2 ? ident2 : ident1;
+  node.type = ident2 ? type2 : type1;
+  node.type.is_ref = ident2 ? is_ref2 : is_ref1;
   if (ident2) {
-    Node* idx_var_init = new_node(NodeKind.NK_lvar);
-    idx_var_init.ident = idx_tok;
-    
-    Node* idx_decl_in_body = new_node(NodeKind.NK_var_decl);
-    idx_decl_in_body.type = type1;
-    idx_decl_in_body.ident = ident1;
-    idx_decl_in_body.lhs = idx_var_init;
-    
-    body_stmts = push_back(body_stmts, idx_decl_in_body);
-  }
-  
-  Node* idx_var_arr = new_node(NodeKind.NK_lvar);
-  idx_var_arr.ident = idx_tok;
-  
-  Node* elem_val_node = new_node(NodeKind.NK_index);
-  elem_val_node.lhs = arr_ref_elem;
-  elem_val_node.rhs = idx_var_arr;
-  
-  Node* elem_decl = new_node(NodeKind.NK_var_decl);
-  elem_decl.type = ident2 ? type2 : type1;
-  elem_decl.ident = ident2 ? ident2 : ident1;
-  if (ident2 ? is_ref2 : is_ref1) {
-    elem_decl.type.is_ref = true;
-    Node* addr_node = new_node(NodeKind.NK_addr);
-    addr_node.lhs = elem_val_node;
-    elem_decl.lhs = addr_node;
+    node.params[0] = ident1;
+    node.params_types[0] = type1;
+    node.params_types[0].is_ref = is_ref1;
   } else {
-    elem_decl.lhs = elem_val_node;
+    node.params[0] = null;
   }
-  
-  body_stmts = push_back(body_stmts, elem_decl);
-  body_stmts = push_back(body_stmts, loop_body);
-  
-  Node* for_node = new_node(NodeKind.NK_for_);
-  for_node.begin = null;
-  for_node.cond = cond_node;
-  for_node.advance = advance_node;
-  for_node.then = body_block;
-  
-  Node* outer_block = new_node(NodeKind.NK_block);
-  NodeList* outer_stmts = &outer_block.statements;
-  if (arr_decl) {
-    outer_stmts = push_back(outer_stmts, arr_decl);
-  }
-  outer_stmts = push_back(outer_stmts, len_decl);
-  outer_stmts = push_back(outer_stmts, idx_decl);
-  outer_stmts = push_back(outer_stmts, for_node);
-  
-  return outer_block;
+  node.params[1] = make_fake_token(make_unique_name("__foreach_agg"));
+  node.params[2] = make_fake_token(make_unique_name("__foreach_len"));
+  node.params[3] = make_fake_token(make_unique_name("__foreach_i"));
+  return node;
 }
 
 /**
@@ -2013,8 +1875,10 @@ void parse_struct() {
       continue;
     }
     
+    bool is_ret_ref = consume("ref");
     Type t;
     parse_type(&t);
+    t.is_ref = is_ret_ref;
     Token* mem_ident = consume_ident();
     if (!mem_ident) error_at(token.str, "member name expected");
     
@@ -2033,6 +1897,7 @@ void parse_struct() {
       add_to_code(fn);
       continue;
     }
+    if (is_ret_ref) error_at(token.str, "struct fields cannot be ref");
     
     expect(";");
     
@@ -2637,9 +2502,11 @@ void parse_top_level() {
     }
   }
   
+  bool is_ret_ref = consume("ref");
   if (is_type_name(token.str, token.len) || is_type_start(token)) {
     Type t;
     parse_type(&t);
+    t.is_ref = is_ret_ref;
     Token* ident = consume_ident();
     if (!ident) {
       error_at(token.str, "identifier expected at top level");
@@ -2647,6 +2514,9 @@ void parse_top_level() {
     if (is_token("(")) {
       add_to_code(parse_function(&t, ident, null, is_extern_c));
     } else {
+      if (is_ret_ref) {
+        error_at(token.str, "global variables cannot be ref");
+      }
       Node* gvar = new_node(NodeKind.NK_gvar_decl);
       gvar.type = t;
       gvar.ident = ident;
@@ -3193,33 +3063,45 @@ unittest {
   assert(!fs_move.params_types[1].is_ref);
   assert(strcmp(fs_move.params_types[0].name, "RefPt") == 0);
 
-  // Test foreach (ref ...) parsing
+  // Test foreach (ref ...) parsing (NK_foreach)
   user_input = cast(char*) "foreach (ref x; arr) { x = 1; }";
   token = tokenize(user_input);
   Node* fe_ref = stmt();
-  assert(fe_ref != null && fe_ref.kind == NodeKind.NK_block);
-  // outer_block: len_decl -> idx_decl -> for_node
-  Node* fe_for = fe_ref.statements.next.next.value;
-  assert(fe_for != null && fe_for.kind == NodeKind.NK_for_);
-  Node* fe_body = fe_for.then;
-  assert(fe_body != null && fe_body.kind == NodeKind.NK_block);
-  Node* fe_elem = fe_body.statements.value;
-  assert(fe_elem != null && fe_elem.kind == NodeKind.NK_var_decl);
-  assert(fe_elem.type.is_ref);
-  assert(fe_elem.lhs != null && fe_elem.lhs.kind == NodeKind.NK_addr);
-  assert(fe_elem.lhs.lhs != null && fe_elem.lhs.lhs.kind == NodeKind.NK_index);
+  assert(fe_ref != null && fe_ref.kind == NodeKind.NK_foreach);
+  assert(fe_ref.val == 0);
+  assert(fe_ref.params[0] == null);
+  assert(fe_ref.type.is_ref);
+  assert(fe_ref.ident != null && fe_ref.ident.len == 1 && strncmp(fe_ref.ident.str, "x", 1) == 0);
+  assert(fe_ref.lhs != null && fe_ref.lhs.kind == NodeKind.NK_lvar);
 
-  // Test foreach (i, ref RefPt p; arr) parsing
+  // Test foreach (i, ref RefPt p; arr) parsing (NK_foreach)
   user_input = cast(char*) "foreach (i, ref RefPt p; arr) { p.x = 2; }";
   token = tokenize(user_input);
   Node* fe_ref2 = stmt();
-  assert(fe_ref2 != null && fe_ref2.kind == NodeKind.NK_block);
-  Node* fe_for2 = fe_ref2.statements.next.next.value;
-  assert(fe_for2 != null && fe_for2.kind == NodeKind.NK_for_);
-  Node* fe_idx2 = fe_for2.then.statements.value;
-  Node* fe_elem2 = fe_for2.then.statements.next.value;
-  assert(fe_idx2 != null && !fe_idx2.type.is_ref);
-  assert(fe_elem2 != null && fe_elem2.type.is_ref);
-  assert(strcmp(fe_elem2.type.name, "RefPt") == 0);
-  assert(fe_elem2.lhs != null && fe_elem2.lhs.kind == NodeKind.NK_addr);
+  assert(fe_ref2 != null && fe_ref2.kind == NodeKind.NK_foreach);
+  assert(fe_ref2.val == 0);
+  assert(fe_ref2.params[0] != null && !fe_ref2.params_types[0].is_ref);
+  assert(fe_ref2.type.is_ref);
+  assert(strcmp(fe_ref2.type.name, "RefPt") == 0);
+
+  // Test foreach_reverse parsing (NK_foreach)
+  user_input = cast(char*) "foreach_reverse (v; rng) { v = 3; }";
+  token = tokenize(user_input);
+  Node* fe_rev = stmt();
+  assert(fe_rev != null && fe_rev.kind == NodeKind.NK_foreach);
+  assert(fe_rev.val == 1);
+  assert(!fe_rev.type.is_ref);
+  assert(fe_rev.params[0] == null);
+
+  // Test ref return type parsing on struct method and free function (Phase 9.5)
+  registered_functions_count = 0;
+  registered_structs_count = 0;
+  init_types();
+  user_input = cast(char*) "struct RefRng { int* p; ref int front() { return p[0]; } } ref int get_ref(ref int x) { return x; }";
+  token = tokenize(user_input);
+  program();
+  FunctionSymbol* fs_front = find_function("_D_struct_RefRng_front");
+  assert(fs_front != null && fs_front.return_type.is_ref && strcmp(fs_front.return_type.name, "int") == 0);
+  FunctionSymbol* fs_getref = find_function("_D_get_ref_refi");
+  assert(fs_getref != null && fs_getref.return_type.is_ref && strcmp(fs_getref.return_type.name, "int") == 0);
 }

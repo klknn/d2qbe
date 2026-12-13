@@ -115,6 +115,41 @@ assert_v2 0 "$(cat test/switch_test.d)"
 assert_v2 0 "$(cat test/multidim_test.d)"
 assert_v2 0 "$(cat test/template_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
+assert_v2 0 "$(cat test/range_foreach_test.d)"
+
+# Phase 9.5: UFCS range primitives (d2qbe extension over plain structs)
+assert_v2 0 '
+struct PlainRange { int cur; int end; }
+bool empty(PlainRange r) { return r.cur >= r.end; }
+int front(PlainRange r) { return r.cur; }
+void popFront(ref PlainRange r) { r.cur = r.cur + 1; }
+int back(PlainRange r) { return r.end - 1; }
+void popBack(ref PlainRange r) { r.end = r.end - 1; }
+extern(C) int main() {
+  PlainRange r; r.cur = 1; r.end = 5;
+  int sum = 0;
+  foreach (x; r) { sum = sum + x; }
+  assert(sum == 10);
+  assert(r.cur == 1 && r.end == 5);
+  int rev_acc = 0;
+  foreach_reverse (y; r) { rev_acc = rev_acc * 10 + y; }
+  assert(rev_acc == 4321);
+  return 0;
+}
+'
+assert_v2 0 '
+struct UfcsPtrRange { int* p; int n; }
+bool empty(UfcsPtrRange r) { return r.n <= 0; }
+ref int front(ref UfcsPtrRange r) { return r.p[0]; }
+void popFront(ref UfcsPtrRange r) { r.p = r.p + 1; r.n = r.n - 1; }
+extern(C) int main() {
+  int[3] a; a[0] = 2; a[1] = 4; a[2] = 6;
+  UfcsPtrRange r; r.p = &a[0]; r.n = 3;
+  foreach (ref x; r) { x = x + 1; }
+  assert(a[0] == 3 && a[1] == 5 && a[2] == 7);
+  return 0;
+}
+'
 
 # ==============================================================================
 # Death Tests (Assert failure resulting in non-zero exit)
@@ -131,12 +166,14 @@ assert_compile_fail "extern(C) int main() { int x = 1; int y = x.no_such_ufcs_fn
 assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { inc(5); return 0; }"
 assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { int a = 1; inc(a + 1); return 0; }"
 assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { 5.inc(); return 0; }"
+assert_compile_fail "struct NotARange { int a; } extern(C) int main() { NotARange nr; foreach (x; nr) {} return 0; }"
+assert_compile_fail "struct FwdOnly { int cur; int end; bool empty() { return cur >= end; } int front() { return cur; } void popFront() { cur++; } } extern(C) int main() { FwdOnly r; foreach_reverse (x; r) {} return 0; }"
 
 # ==============================================================================
 # Reference Compiler Verification (LDC)
 # ==============================================================================
 echo "Running LDC reference compiler verification on all test files..."
-for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/ref_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/ufcs_test.d; do
+for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/ref_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/ufcs_test.d test/range_foreach_test.d; do
   echo "Verifying $test_file with LDC..."
   ldc2 $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
   actual_ldc="$?"
