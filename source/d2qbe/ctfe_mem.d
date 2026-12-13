@@ -77,6 +77,21 @@ bool ctfe_is_truthy(CtfeValue* v) {
   return v.int_val != 0;
 }
 
+unittest {
+  CtfeValue z;
+  ctfe_make_int(0, &z);
+  assert(!ctfe_is_truthy(&z));
+  CtfeValue nz;
+  ctfe_make_int(42, &nz);
+  assert(ctfe_is_truthy(&nz));
+  Type pt;
+  ctfe_init_int_type(&pt);
+  pt.ptr_depth = 1;
+  CtfeValue np;
+  ctfe_make_ptr(null, &pt, &np);
+  assert(!ctfe_is_truthy(&np));
+}
+
 void ctfe_init_int_type(Type* t) {
   t.name = "int";
   t.ptr_depth = 0;
@@ -217,6 +232,26 @@ bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
   return true;
 }
 
+unittest {
+  init_types();
+  char[8] buf;
+  Type tb;
+  tb.name = "ubyte";
+  CtfeValue w;
+  ctfe_make_int(260, &w);
+  assert(ctfe_write_mem(&buf[0], &tb, &w));
+  CtfeValue r;
+  assert(ctfe_read_mem(&buf[0], &tb, &r));
+  assert(r.int_val == 4);
+
+  Type ts;
+  ts.name = "int";
+  ctfe_make_int(-123, &w);
+  assert(ctfe_write_mem(&buf[0], &ts, &w));
+  assert(ctfe_read_mem(&buf[0], &ts, &r));
+  assert(r.int_val == -123);
+}
+
 CtfeVar* ctfe_find_var(CtfeFrame* frame, const(Token)* ident) {
   if (!frame || !ident) return null;
   for (int i = frame.locals_count - 1; i >= 0; i--) {
@@ -278,6 +313,25 @@ void ctfe_pop_locals(CtfeFrame* frame, int target_count) {
       frame.locals[frame.locals_count].storage = null;
     }
   }
+}
+
+unittest {
+  init_types();
+  CtfeFrame frame;
+  frame.locals_count = 0;
+  Type ti;
+  ctfe_init_int_type(&ti);
+  Token ta; ta.str = cast(char*) "a"; ta.len = 1;
+  Token tb; tb.str = cast(char*) "b"; tb.len = 1;
+  assert(ctfe_add_var(&frame, &ta, &ti, false, null) != null);
+  assert(ctfe_add_var(&frame, &tb, &ti, false, null) != null);
+  assert(frame.locals_count == 2);
+  assert(ctfe_find_var(&frame, &tb) != null);
+  assert(ctfe_find_var_by_cstr(&frame, "a") != null);
+  ctfe_pop_locals(&frame, 1);
+  assert(frame.locals_count == 1);
+  assert(ctfe_find_var(&frame, &tb) == null);
+  ctfe_pop_locals(&frame, 0);
 }
 
 int ctfe_count_defun_params(Node* fn) {

@@ -280,6 +280,16 @@ char* mangle_function_name(const(char)* base_name, Type* params_types, int num_p
   return buf;
 }
 
+unittest {
+  Type[2] params;
+  params[0].name = "int";
+  params[1].name = "int";
+  params[1].is_ref = true;
+  assert(strcmp(mangle_function_name("foo", &params[0], 2, false), "_D_foo_i_refi") == 0);
+  assert(strcmp(mangle_function_name("foo", &params[0], 2, true), "foo") == 0);
+  assert(strcmp(mangle_function_name("bar", &params[0], 0, false), "_D_bar") == 0);
+}
+
 /**
  * Finds a registered function signature by name.
  * Returns: pointer to FunctionSymbol if found, null otherwise.
@@ -355,6 +365,17 @@ bool lookup_constant(const(Token)* ident, int* val) {
   return false;
 }
 
+unittest {
+  constants_count = 0;
+  add_constant("ANSWER", 42);
+  Token tok;
+  tok.str = cast(char*) "ANSWER";
+  tok.len = 6;
+  int v = 0;
+  assert(lookup_constant(&tok, &v) && v == 42);
+  constants_count = 0;
+}
+
 Token* expect_ident() {
   Token* tok = consume_ident();
   if (!tok) {
@@ -428,6 +449,18 @@ bool is_type_name(const(char)* str, int len) {
     }
   }
   return false;
+}
+
+unittest {
+  init_types();
+  assert(is_type_name("int", 3));
+  assert(is_type_name("double", 6));
+  assert(!is_type_name("NoSuchType", 10));
+  register_type("MyType");
+  assert(is_type_name("MyType", 6));
+  assert(is_type_qualifier("const", 5));
+  assert(is_type_qualifier("immutable", 9));
+  assert(!is_type_qualifier("int", 3));
 }
 
 /**
@@ -536,6 +569,18 @@ void register_alias(const(char)* name, Type* target) {
   registered_aliases[registered_aliases_count].alias_name = name;
   registered_aliases[registered_aliases_count].target_type = *target;
   registered_aliases_count++;
+}
+
+unittest {
+  registered_aliases_count = 0;
+  Type t;
+  t.name = "int";
+  t.ptr_depth = 1;
+  register_alias("IntPtr", &t);
+  TypeAlias* found = find_alias("IntPtr");
+  assert(found != null && strcmp(found.target_type.name, "int") == 0 && found.target_type.ptr_depth == 1);
+  assert(find_alias("Missing") == null);
+  registered_aliases_count = 0;
 }
 
 unittest {

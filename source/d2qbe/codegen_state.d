@@ -28,6 +28,17 @@ int add_string_literal(const(Token)* tok) {
   return string_pool_count++;
 }
 
+unittest {
+  string_pool_count = 0;
+  Token a; a.str = cast(char*) "hello"; a.len = 5;
+  Token b; b.str = cast(char*) "world"; b.len = 5;
+  int id0 = add_string_literal(&a);
+  int id1 = add_string_literal(&b);
+  int id2 = add_string_literal(&a);
+  assert(id0 == 0 && id1 == 1 && id2 == 0);
+  string_pool_count = 0;
+}
+
 /**
  * Generates QBE data definitions for all string literals in the pool.
  */
@@ -95,6 +106,18 @@ void get_global_type(const(Token)* ident, Type* out_type) {
   *out_type = t;
 }
 
+unittest {
+  globals_count = 0;
+  Type g; g.name = "double";
+  Token tok; tok.str = cast(char*) "gval"; tok.len = 4;
+  add_global(&tok, &g);
+  assert(is_global(&tok));
+  Type out_t;
+  get_global_type(&tok, &out_t);
+  assert(strcmp(out_t.name, "double") == 0);
+  globals_count = 0;
+}
+
 struct LocalVar {
   const(char)* name;
   Type type;
@@ -143,6 +166,22 @@ char qbe_type_for_type(Type* t) {
   if (strcmp(t.name, "double") == 0) return 'd';
   if (is_64bit_int_type(t)) return 'l';
   return 'w';
+}
+
+unittest {
+  Type t;
+  t.name = "int";
+  assert(qbe_type_for_type(&t) == 'w');
+  assert(!is_unsigned_type(&t));
+  t.name = "ulong";
+  assert(qbe_type_for_type(&t) == 'l');
+  assert(is_64bit_int_type(&t) && is_unsigned_type(&t) && is_unsigned_arith_type(&t));
+  t.name = "float";
+  assert(qbe_type_for_type(&t) == 's');
+  t.name = "double";
+  assert(qbe_type_for_type(&t) == 'd');
+  t.ptr_depth = 1;
+  assert(qbe_type_for_type(&t) == qbe_address_type());
 }
 
 FunctionSymbol* find_function_by_token(const(Token)* ident) {
@@ -216,6 +255,18 @@ char current_continue_type() {
   return 0;
 }
 
+unittest {
+  loop_stack_count = 0;
+  push_loop('w', 10);
+  push_loop('s', 20);
+  assert(current_break_type() == 's' && current_break_id() == 20);
+  assert(current_continue_type() == 'w' && current_continue_id() == 10);
+  pop_loop();
+  assert(current_break_type() == 'w' && current_break_id() == 10);
+  pop_loop();
+  assert(loop_stack_count == 0);
+}
+
 int current_continue_id() {
   for (int i = loop_stack_count - 1; i >= 0; i--) {
     if (loop_stack[i].type != 's') {
@@ -224,6 +275,18 @@ int current_continue_id() {
   }
   error("continue statement not within loop");
   return 0;
+}
+
+unittest {
+  loop_stack_count = 0;
+  push_loop('w', 10);
+  push_loop('s', 20);
+  assert(current_break_type() == 's' && current_break_id() == 20);
+  assert(current_continue_type() == 'w' && current_continue_id() == 10);
+  pop_loop();
+  assert(current_break_type() == 'w' && current_break_id() == 10);
+  pop_loop();
+  assert(loop_stack_count == 0);
 }
 
 /**

@@ -222,6 +222,26 @@ void infer_type(Node* node, Type* out_type) {
   *out_type = t;
 }
 
+unittest {
+  init_types();
+  locals_count = 0;
+  Token tx; tx.str = cast(char*) "x"; tx.len = 1;
+  Type ti; ti.name = "int";
+  add_local(&tx, &ti);
+
+  user_input = cast(char*) "&x;";
+  token = tokenize(user_input);
+  Type out_t;
+  infer_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "int") == 0 && out_t.ptr_depth == 1);
+
+  user_input = cast(char*) "3.14;";
+  token = tokenize(user_input);
+  infer_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "double") == 0 && out_t.ptr_depth == 0);
+  locals_count = 0;
+}
+
 bool has_range_primitive(Node* rng_lvar, const(char)* prim_name, bool allow_field, bool is_infer) {
   Type lt;
   if (is_infer) {
@@ -1746,6 +1766,30 @@ void get_expr_type(Node* node, Type* out_type) {
   }
   *out_type = t;
 }
+
+unittest {
+  init_types();
+  locals_count = 0;
+  Token ta; ta.str = cast(char*) "a"; ta.len = 1;
+  Token tb; tb.str = cast(char*) "b"; tb.len = 1;
+  Type ti; ti.name = "int";
+  Type td; td.name = "double";
+  add_local(&ta, &ti);
+  add_local(&tb, &td);
+
+  user_input = cast(char*) "a + b;";
+  token = tokenize(user_input);
+  Type out_t;
+  get_expr_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "double") == 0 && out_t.ptr_depth == 0);
+
+  user_input = cast(char*) "a < b;";
+  token = tokenize(user_input);
+  get_expr_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "int") == 0 && out_t.ptr_depth == 0);
+  locals_count = 0;
+}
+
 /**
  * Generates QBE IR to calculate the address of an lvalue expression.
  * Returns: the register index holding the calculated address.
