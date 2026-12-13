@@ -380,5 +380,15 @@ flowchart LR
 * **Status**: Explicitly excluded from `d2qbe`'s roadmap (not planned for implementation).
 * **Rationale**: `d2qbe` focuses on idiomatic value-oriented `-betterC` D (structs, slices, templates, CTFE, ranges, delegates) without C++ class/vtable ABI complexity.
 
+---
+
+### 9.12 Circular Module Imports & Removing Cross-Module `extern (C)` Workarounds
+* **Motivation**: Currently, `source/d2qbe/parse.d` avoids `import d2qbe.ctfe;` (since `ctfe.d` imports `parse.d`) and instead uses a manual `extern (C) int ctfe_eval_const(Node* node);` prototype so `ldc2` links without D module-name mangling mismatches.
+* **Goal**: Support mutual/circular `import` cycles in `d2qbe` (including self-hosting) by guarding already-imported modules against duplicate parsing/re-entry, then replace cross-module `extern (C)` workarounds like `ctfe_eval_const` with normal D `import`s.
+* **Touch Points**:
+  * `source/d2qbe/parse.d`: Track imported module paths before recursively parsing them so circular imports terminate cleanly.
+  * `source/d2qbe/parse.d` & `source/d2qbe/ctfe.d`: Replace `extern (C) int ctfe_eval_const(Node* node)` with a regular `import d2qbe.ctfe;` and normal D linkage.
+
+
 
 
