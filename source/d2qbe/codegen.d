@@ -1487,6 +1487,172 @@ int gen_comparison(Node* node, const char* op) {
 /**
  * Resolves the type of an expression node.
  */
+bool try_get_fnptr_return_type(int fn_type_id, Type* out_type) {
+  if (fn_type_id <= 0) return false;
+  FnType* ft = get_fn_type(fn_type_id);
+  if (!ft) return false;
+  *out_type = ft.return_type;
+  return true;
+}
+
+void get_funcall_expr_type(Node* node, Type* out_type) {
+  if (node.type.name != null) {
+    *out_type = node.type;
+    out_type.ptr_depth = 0;
+    out_type.is_slice = false;
+    out_type.array_dims = 0;
+    return;
+  }
+  if (node.lhs != null && node.lhs.kind == NodeKind.NK_dot && node.lhs.ident != null) {
+    Type lt;
+    get_expr_type(node.lhs.lhs, &lt);
+    StructType* st = null;
+    if (lt.name) st = find_struct(lt.name);
+    Member* m = null;
+    if (st) m = find_member_by_token(st, node.lhs.ident);
+    if (m && try_get_fnptr_return_type(m.type.fn_type_id, out_type)) return;
+  } else if (node.lhs != null) {
+    Type callee_t;
+    get_expr_type(node.lhs, &callee_t);
+    if (try_get_fnptr_return_type(callee_t.fn_type_id, out_type)) return;
+  } else if (node.ident != null && (is_local(node.ident) || is_global(node.ident))) {
+    Type var_t;
+    get_local_type(node.ident, &var_t);
+    if (try_get_fnptr_return_type(var_t.fn_type_id, out_type)) return;
+  }
+  bool is_mem = false;
+  FunctionSymbol* fs = resolve_funcall_symbol(node, false, &is_mem);
+  if (fs) {
+    *out_type = fs.return_type;
+  }
+}
+
+void get_index_or_slice_type(Node* node, bool is_slice, Type* out_type) {
+  Type base;
+  get_expr_type(node.lhs, &base);
+  Type t;
+  t.name = base.name;
+  t.fn_type_id = is_slice ? 0 : base.fn_type_id;
+  t.is_slice = is_slice;
+  t.is_ref = false;
+  if (base.is_slice) {
+    t.ptr_depth = base.ptr_depth;
+    t.array_dims = base.array_dims;
+    if (!is_slice) {
+      for (int i = 0; i < t.array_dims; i++) {
+        t.array_sizes[i] = base.array_sizes[i];
+      }
+    }
+  } else if (base.array_dims > 0) {
+    t.ptr_depth = base.ptr_depth;
+    t.array_dims = base.array_dims - 1;
+    for (int i = 0; i < t.array_dims; i++) {
+      t.array_sizes[i] = base.array_sizes[i + 1];
+    }
+  } else {
+    t.ptr_depth = 0;
+    if (base.ptr_depth > 0) t.ptr_depth = base.ptr_depth - 1;
+    t.array_dims = 0;
+  }
+  *out_type = t;
+}
+
+void get_dot_expr_type(Node* node, Type* out_type) {
+  Type t;
+  t.name = "int";
+  if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
+    *out_type = t;
+    return;
+  }
+  Type lt;
+  get_expr_type(node.lhs, &lt);
+  if (lt.is_slice || lt.array_dims > 0) {
+    if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) {
+      t.ptr_depth = 1;
+      *out_type = t;
+      return;
+    }
+    if (node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
+      t.name = lt.name;
+      t.ptr_depth = lt.ptr_depth + 1;
+      *out_type = t;
+      return;
+    }
+  }
+  StructType* st = find_struct(lt.name);
+  if (st) {
+    Member* m = find_member(st, node.ident);
+    if (m) {
+      *out_type = m.type;
+      return;
+    }
+  }
+  bool is_mem = false;
+  FunctionSymbol* ufcs_fs = find_dot_ufcs(node, false, &is_mem);
+  if (ufcs_fs) {
+    *out_type = ufcs_fs.return_type;
+    return;
+  }
+  char[100] buf;
+  const(char)* name = lt.name;
+  if (!name) name = "null";
+  snprintf(&buf[0], 100, "struct type expected for member access in get_expr_type, got '%s'", name);
+  error(&buf[0]);
+  *out_type = t;
+}
+
+void get_binop_expr_type(Node* node, Type* out_type) {
+  Type t;
+  t.name = "int";
+  Type lt;
+  get_expr_type(node.lhs, &lt);
+  Type rt;
+  get_expr_type(node.rhs, &rt);
+  if (lt.ptr_depth > 0) { *out_type = lt; return; }
+  if (rt.ptr_depth > 0) { *out_type = rt; return; }
+  if (strcmp(lt.name, "double") == 0 || strcmp(rt.name, "double") == 0) {
+    t.name = "double"; *out_type = t; return;
+  }
+  if (strcmp(lt.name, "float") == 0 || strcmp(rt.name, "float") == 0) {
+    t.name = "float"; *out_type = t; return;
+  }
+  if (strcmp(lt.name, "ulong") == 0 || strcmp(rt.name, "ulong") == 0 ||
+      strcmp(lt.name, "size_t") == 0 || strcmp(rt.name, "size_t") == 0) {
+    t.name = "ulong"; *out_type = t; return;
+  }
+  if (strcmp(lt.name, "long") == 0 || strcmp(rt.name, "long") == 0 ||
+      strcmp(lt.name, "ptrdiff_t") == 0 || strcmp(rt.name, "ptrdiff_t") == 0) {
+    t.name = "long"; *out_type = t; return;
+  }
+  if (strcmp(lt.name, "uint") == 0 || strcmp(rt.name, "uint") == 0 ||
+      strcmp(lt.name, "dchar") == 0 || strcmp(rt.name, "dchar") == 0) {
+    t.name = "uint"; *out_type = t; return;
+  }
+  *out_type = lt;
+}
+
+unittest {
+  init_types();
+  locals_count = 0;
+  Token tarr; tarr.str = cast(char*) "arr"; tarr.len = 3;
+  Type t; t.name = "int"; t.array_dims = 1; t.array_sizes[0] = 4;
+  add_local(&tarr, &t);
+
+  Type out_t;
+  user_input = cast(char*) "arr[0];"; token = tokenize(user_input);
+  get_expr_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "int") == 0 && out_t.array_dims == 0 && !out_t.is_slice);
+
+  user_input = cast(char*) "arr[1 .. 3];"; token = tokenize(user_input);
+  get_expr_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "int") == 0 && out_t.is_slice);
+
+  user_input = cast(char*) "arr.ptr;"; token = tokenize(user_input);
+  get_expr_type(stmt(), &out_t);
+  assert(strcmp(out_t.name, "int") == 0 && out_t.ptr_depth == 1);
+  locals_count = 0;
+}
+
 void get_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
@@ -1495,14 +1661,8 @@ void get_expr_type(Node* node, Type* out_type) {
   t.is_slice = false;
   t.is_ref = false;
   t.fn_type_id = 0;
-  if (!node) {
-    *out_type = t;
-    return;
-  }
-  if (node.kind == NodeKind.NK_num) {
-    *out_type = t;
-    return;
-  }
+  *out_type = t;
+  if (!node || node.kind == NodeKind.NK_num) return;
   if (node.kind == NodeKind.NK_str_literal) {
     t.name = "char";
     t.ptr_depth = 1;
@@ -1513,83 +1673,19 @@ void get_expr_type(Node* node, Type* out_type) {
     t.name = "double";
     if (node.ident.len > 0) {
       char last = node.ident.str[node.ident.len - 1];
-      if (last == 'f' || last == 'F') {
-        t.name = "float";
-      }
+      if (last == 'f' || last == 'F') t.name = "float";
     }
     *out_type = t;
     return;
   }
-  if (node.kind == NodeKind.NK_funcall) {
-    if (node.type.name != null) {
-      *out_type = node.type;
-      out_type.ptr_depth = 0;
-      out_type.is_slice = false;
-      out_type.array_dims = 0;
-      return;
-    }
-    if (node.lhs != null) {
-      if (node.lhs.kind == NodeKind.NK_dot && node.lhs.ident != null) {
-        Type lt;
-        get_expr_type(node.lhs.lhs, &lt);
-        if (lt.name) {
-          StructType* st = find_struct(lt.name);
-          if (st) {
-            Member* m = find_member_by_token(st, node.lhs.ident);
-            if (m && m.type.fn_type_id > 0) {
-              FnType* ft = get_fn_type(m.type.fn_type_id);
-              if (ft) {
-                *out_type = ft.return_type;
-                return;
-              }
-            }
-          }
-        }
-      } else {
-        Type callee_t;
-        get_expr_type(node.lhs, &callee_t);
-        if (callee_t.fn_type_id > 0) {
-          FnType* ft = get_fn_type(callee_t.fn_type_id);
-          if (ft) {
-            *out_type = ft.return_type;
-            return;
-          }
-        }
-      }
-    } else if (node.ident != null && (is_local(node.ident) || is_global(node.ident))) {
-      Type var_t;
-      get_local_type(node.ident, &var_t);
-      if (var_t.fn_type_id > 0) {
-        FnType* ft = get_fn_type(var_t.fn_type_id);
-        if (ft) {
-          *out_type = ft.return_type;
-          return;
-        }
-      }
-    }
-    bool is_mem = false;
-    FunctionSymbol* fs = resolve_funcall_symbol(node, false, &is_mem);
-    if (fs) {
-      *out_type = fs.return_type;
-      return;
-    }
-    *out_type = t;
-    return;
-  }
-  if (node.kind == NodeKind.NK_lvar) {
-    get_local_type(node.ident, out_type);
-    return;
-  }
+  if (node.kind == NodeKind.NK_funcall) { get_funcall_expr_type(node, out_type); return; }
+  if (node.kind == NodeKind.NK_lvar) { get_local_type(node.ident, out_type); return; }
   if (node.kind == NodeKind.NK_addr) {
     if (node.lhs && node.lhs.kind == NodeKind.NK_lvar &&
         !has_local(node.lhs.ident) && !is_global(node.lhs.ident)) {
       FunctionSymbol* fs = find_function_by_token(node.lhs.ident);
       if (fs) {
         t.name = "__fnptr";
-        t.ptr_depth = 0;
-        t.array_dims = 0;
-        t.is_slice = false;
-        t.is_ref = false;
         t.fn_type_id = fn_type_from_symbol(fs);
         *out_type = t;
         return;
@@ -1607,164 +1703,23 @@ void get_expr_type(Node* node, Type* out_type) {
     Type base;
     get_expr_type(node.lhs, &base);
     t.name = base.name;
-    int depth = 0;
-    if (base.ptr_depth > 0) depth = base.ptr_depth - 1;
-    t.ptr_depth = depth;
+    if (base.ptr_depth > 0) t.ptr_depth = base.ptr_depth - 1;
     *out_type = t;
     return;
   }
-  if (node.kind == NodeKind.NK_cast_) {
-    *out_type = node.type;
-    return;
-  }
-  if (node.kind == NodeKind.NK_index) {
-    Type base;
-    get_expr_type(node.lhs, &base);
-    t.name = base.name;
-    t.fn_type_id = base.fn_type_id;
-    t.is_slice = false;
-    t.is_ref = false;
-    if (base.is_slice) {
-      t.ptr_depth = base.ptr_depth;
-      t.array_dims = base.array_dims;
-      for (int i = 0; i < t.array_dims; i++) {
-        t.array_sizes[i] = base.array_sizes[i];
-      }
-    } else if (base.array_dims > 0) {
-      t.ptr_depth = base.ptr_depth;
-      t.array_dims = base.array_dims - 1;
-      for (int i = 0; i < t.array_dims; i++) {
-        t.array_sizes[i] = base.array_sizes[i + 1];
-      }
-    } else {
-      int depth = 0;
-      if (base.ptr_depth > 0) depth = base.ptr_depth - 1;
-      t.ptr_depth = depth;
-      t.array_dims = 0;
-    }
-    *out_type = t;
-    return;
-  }
-  if (node.kind == NodeKind.NK_slice) {
-    Type base;
-    get_expr_type(node.lhs, &base);
-    t.name = base.name;
-    t.is_slice = true;
-    if (base.is_slice) {
-      t.ptr_depth = base.ptr_depth;
-      t.array_dims = base.array_dims;
-    } else if (base.array_dims > 0) {
-      t.ptr_depth = base.ptr_depth;
-      t.array_dims = base.array_dims - 1;
-      for (int i = 0; i < t.array_dims; i++) {
-        t.array_sizes[i] = base.array_sizes[i + 1];
-      }
-    } else {
-      int depth = 0;
-      if (base.ptr_depth > 0) depth = base.ptr_depth - 1;
-      t.ptr_depth = depth;
-      t.array_dims = 0;
-    }
-    *out_type = t;
-    return;
-  }
-  if (node.kind == NodeKind.NK_ternary) {
-    get_expr_type(node.then, out_type);
-    return;
-  }
-  if (node.kind == NodeKind.NK_assign) {
-    get_expr_type(node.lhs, out_type);
-    return;
-  }
-  if (node.kind == NodeKind.NK_dot) {
-    if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
-      t.name = "int";
-      t.ptr_depth = 0;
-      t.array_dims = 0;
-      *out_type = t;
-      return;
-    }
-    Type lt;
-    get_expr_type(node.lhs, &lt);
-    if (lt.is_slice || lt.array_dims > 0) {
-      if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) {
-        t.name = "int";
-        t.ptr_depth = 1;
-        t.array_dims = 0;
-        t.is_slice = false;
-        *out_type = t;
-        return;
-      }
-      if (node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
-        t.name = lt.name;
-        t.ptr_depth = lt.ptr_depth + 1;
-        t.array_dims = 0;
-        t.is_slice = false;
-        *out_type = t;
-        return;
-      }
-    }
-    StructType* st = find_struct(lt.name);
-    if (st) {
-      Member* m = find_member(st, node.ident);
-      if (m) {
-        *out_type = m.type;
-        return;
-      }
-    }
-    bool is_mem = false;
-    FunctionSymbol* ufcs_fs = find_dot_ufcs(node, false, &is_mem);
-    if (ufcs_fs) {
-      *out_type = ufcs_fs.return_type;
-      return;
-    }
-    char[100] buf;
-    const(char)* name = lt.name;
-    if (!name) name = "null";
-    snprintf(&buf[0], 100, "struct type expected for member access in get_expr_type, got '%s'", name);
-    error(&buf[0]);
-    *out_type = t;
-    return;
-  }
+  if (node.kind == NodeKind.NK_cast_) { *out_type = node.type; return; }
+  if (node.kind == NodeKind.NK_index) { get_index_or_slice_type(node, false, out_type); return; }
+  if (node.kind == NodeKind.NK_slice) { get_index_or_slice_type(node, true, out_type); return; }
+  if (node.kind == NodeKind.NK_ternary) { get_expr_type(node.then, out_type); return; }
+  if (node.kind == NodeKind.NK_assign) { get_expr_type(node.lhs, out_type); return; }
+  if (node.kind == NodeKind.NK_dot) { get_dot_expr_type(node, out_type); return; }
   if (node.kind == NodeKind.NK_add || node.kind == NodeKind.NK_sub ||
       node.kind == NodeKind.NK_mul || node.kind == NodeKind.NK_div ||
       node.kind == NodeKind.NK_mod || node.kind == NodeKind.NK_bitwise_and ||
       node.kind == NodeKind.NK_bitwise_or || node.kind == NodeKind.NK_bitwise_xor ||
       node.kind == NodeKind.NK_lshift || node.kind == NodeKind.NK_rshift) {
-    Type lt;
-    get_expr_type(node.lhs, &lt);
-    Type rt;
-    get_expr_type(node.rhs, &rt);
-    if (lt.ptr_depth > 0) {
-      *out_type = lt;
-      return;
-    }
-    if (rt.ptr_depth > 0) {
-      *out_type = rt;
-      return;
-    }
-    if (strcmp(lt.name, "double") == 0 || strcmp(rt.name, "double") == 0) {
-      t.name = "double"; *out_type = t; return;
-    }
-    if (strcmp(lt.name, "float") == 0 || strcmp(rt.name, "float") == 0) {
-      t.name = "float"; *out_type = t; return;
-    }
-    if (strcmp(lt.name, "ulong") == 0 || strcmp(rt.name, "ulong") == 0 ||
-        strcmp(lt.name, "size_t") == 0 || strcmp(rt.name, "size_t") == 0) {
-      t.name = "ulong"; *out_type = t; return;
-    }
-    if (strcmp(lt.name, "long") == 0 || strcmp(rt.name, "long") == 0 ||
-        strcmp(lt.name, "ptrdiff_t") == 0 || strcmp(rt.name, "ptrdiff_t") == 0) {
-      t.name = "long"; *out_type = t; return;
-    }
-    if (strcmp(lt.name, "uint") == 0 || strcmp(rt.name, "uint") == 0 ||
-        strcmp(lt.name, "dchar") == 0 || strcmp(rt.name, "dchar") == 0) {
-      t.name = "uint"; *out_type = t; return;
-    }
-    *out_type = lt;
-    return;
+    get_binop_expr_type(node, out_type);
   }
-  *out_type = t;
 }
 
 unittest {
@@ -1790,199 +1745,175 @@ unittest {
   locals_count = 0;
 }
 
+int gen_addr_this_member(const(Token)* ident) {
+  Type this_type;
+  if (!get_local_type_silent("this", &this_type)) return -1;
+  StructType* st = find_struct(this_type.name);
+  if (!st) return -1;
+  Member* m = find_member_by_token(st, ident);
+  if (!m) return -1;
+  int this_reg = next_reg();
+  printf("  %%t%d =l loadl %%this_addr\n", this_reg);
+  set_reg_type(this_reg, 'l');
+  if (m.offset == 0) return this_reg;
+  int res = next_reg();
+  printf("  %%t%d =l add %%t%d, %d\n", res, this_reg, m.offset);
+  set_reg_type(res, 'l');
+  return res;
+}
+
+int gen_addr_lvar(Node* node) {
+  char address_type = qbe_address_type();
+  if (!has_local(node.ident) && !is_global(node.ident)) {
+    int this_mem = gen_addr_this_member(node.ident);
+    if (this_mem >= 0) return this_mem;
+  }
+  int res = next_reg();
+  if (!is_local(node.ident) && !is_global(node.ident)) {
+    FunctionSymbol* fs = find_function_by_token(node.ident);
+    if (fs) {
+      printf("  %%t%d =%c copy $%s\n", res, address_type, fs.name);
+      set_reg_type(res, address_type);
+      return res;
+    }
+  }
+  if (!is_local(node.ident) && is_global(node.ident)) {
+    printf("  %%t%d =%c copy $%.*s\n", res, address_type, node.ident.len, node.ident.str);
+    set_reg_type(res, address_type);
+    return res;
+  }
+  const(char)* slabel = get_local_static_label(node.ident);
+  if (slabel != null) {
+    printf("  %%t%d =%c copy $%s\n", res, address_type, slabel);
+    set_reg_type(res, address_type);
+    return res;
+  }
+  Type t;
+  get_local_type(node.ident, &t);
+  if (t.is_ref) {
+    if (target_layout == TargetLayout.Wasm32) {
+      printf("  %%t%d =w loadw %%%.*s_addr\n", res, node.ident.len, node.ident.str);
+    } else {
+      printf("  %%t%d =l loadl %%%.*s_addr\n", res, node.ident.len, node.ident.str);
+    }
+  } else {
+    printf("  %%t%d =%c copy %%%.*s_addr\n", res, address_type, node.ident.len, node.ident.str);
+  }
+  set_reg_type(res, address_type);
+  return res;
+}
+
+int gen_addr_index(Node* node) {
+  Type lt;
+  get_expr_type(node.lhs, &lt);
+  int l;
+  Type tmp_type;
+  tmp_type.name = lt.name;
+  tmp_type.is_slice = false;
+  tmp_type.fn_type_id = lt.fn_type_id;
+  if (lt.is_slice) {
+    int slice_addr = gen_addr(node.lhs);
+    int ptr_addr = next_reg();
+    printf("  %%t%d =l add %%t%d, 8\n", ptr_addr, slice_addr);
+    set_reg_type(ptr_addr, 'l');
+    l = next_reg();
+    printf("  %%t%d =l loadl %%t%d\n", l, ptr_addr);
+    set_reg_type(l, 'l');
+    tmp_type.ptr_depth = lt.ptr_depth;
+    tmp_type.array_dims = lt.array_dims;
+  } else if (lt.array_dims > 0) {
+    l = gen_addr(node.lhs);
+    tmp_type.ptr_depth = lt.ptr_depth;
+    tmp_type.array_dims = lt.array_dims - 1;
+    for (int i = 0; i < tmp_type.array_dims; i++) {
+      tmp_type.array_sizes[i] = lt.array_sizes[i + 1];
+    }
+  } else {
+    l = gen(node.lhs);
+    tmp_type.ptr_depth = lt.ptr_depth - 1;
+    tmp_type.array_dims = 0;
+  }
+  int r = gen(node.rhs);
+  int scale = get_type_size(&tmp_type);
+  int offset_reg = r;
+  if (scale > 1) {
+    int mul_res = next_reg();
+    printf("  %%t%d =w mul %%t%d, %d\n", mul_res, r, scale);
+    offset_reg = mul_res;
+  }
+  int add_res = next_reg();
+  if (target_layout == TargetLayout.Wasm32) {
+    printf("  %%t%d =w add %%t%d, %%t%d\n", add_res, l, offset_reg);
+    set_reg_type(add_res, 'w');
+  } else {
+    int ext_res = next_reg();
+    printf("  %%t%d =l extsw %%t%d\n", ext_res, offset_reg);
+    printf("  %%t%d =l add %%t%d, %%t%d\n", add_res, l, ext_res);
+    set_reg_type(add_res, 'l');
+  }
+  return add_res;
+}
+
+int gen_addr_dot(Node* node) {
+  if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
+    error("sizeof property has no address");
+  }
+  Type lt;
+  get_expr_type(node.lhs, &lt);
+  if (lt.is_slice) {
+    int struct_addr = gen_addr(node.lhs);
+    if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) return struct_addr;
+    if (node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
+      int res = next_reg();
+      printf("  %%t%d =%c add %%t%d, 8\n", res, qbe_address_type(), struct_addr);
+      set_reg_type(res, qbe_address_type());
+      return res;
+    }
+  }
+  StructType* st = null;
+  if (lt.name != null && !lt.is_slice) st = find_struct(lt.name);
+  Member* m = null;
+  if (st) m = find_member(st, node.ident);
+  if (!m) {
+    bool is_mem = false;
+    FunctionSymbol* ufcs_fs = find_dot_ufcs(node, false, &is_mem);
+    if (ufcs_fs && ufcs_fs.return_type.is_ref) {
+      Node* call_node = new_node(NodeKind.NK_funcall);
+      call_node.lhs = node;
+      return gen_funcall_impl(call_node, false);
+    }
+    char[100] buf;
+    if (!st) {
+      const(char)* name = lt.name;
+      if (!name) name = "null";
+      snprintf(&buf[0], 100, "struct type expected for member access, got '%s'", name);
+    } else {
+      snprintf(&buf[0], 100, "member '%.*s' not found in struct '%s'",
+               node.ident.len, node.ident.str, st.name);
+    }
+    error(&buf[0]);
+  }
+  int struct_addr = (lt.ptr_depth > 0) ? gen(node.lhs) : gen_addr(node.lhs);
+  if (m.offset == 0) return struct_addr;
+  int res = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", res, qbe_address_type(), struct_addr, m.offset);
+  set_reg_type(res, qbe_address_type());
+  return res;
+}
+
 /**
  * Generates QBE IR to calculate the address of an lvalue expression.
  * Returns: the register index holding the calculated address.
  */
 int gen_addr(Node* node) {
-  char address_type = qbe_address_type();
-  if (node.kind == NodeKind.NK_lvar) {
-    if (!has_local(node.ident) && !is_global(node.ident)) {
-      Type this_type;
-      if (get_local_type_silent("this", &this_type)) {
-        StructType* st = find_struct(this_type.name);
-        if (st) {
-          Member* m = find_member_by_token(st, node.ident);
-          if (m) {
-            int this_reg = next_reg();
-            printf("  %%t%d =l loadl %%this_addr\n", this_reg);
-            set_reg_type(this_reg, 'l');
-            if (m.offset == 0) {
-              return this_reg;
-            }
-            int res = next_reg();
-            printf("  %%t%d =l add %%t%d, %d\n", res, this_reg, m.offset);
-            set_reg_type(res, 'l');
-            return res;
-          }
-        }
-      }
-    }
-    
-    int res = next_reg();
-    if (!is_local(node.ident) && !is_global(node.ident)) {
-      FunctionSymbol* fs = find_function_by_token(node.ident);
-      if (fs) {
-        printf("  %%t%d =%c copy $%s\n", res, address_type, fs.name);
-        set_reg_type(res, address_type);
-        return res;
-      }
-    }
-    if (!is_local(node.ident) && is_global(node.ident)) {
-      printf("  %%t%d =%c copy $%.*s\n", res, address_type, node.ident.len, node.ident.str);
-    } else {
-      const(char)* slabel = get_local_static_label(node.ident);
-      if (slabel != null) {
-        printf("  %%t%d =%c copy $%s\n", res, address_type, slabel);
-      } else {
-        Type t;
-        get_local_type(node.ident, &t);
-        if (t.is_ref) {
-          if (target_layout == TargetLayout.Wasm32) {
-            printf("  %%t%d =w loadw %%%.*s_addr\n", res, node.ident.len, node.ident.str);
-          } else {
-            printf("  %%t%d =l loadl %%%.*s_addr\n", res, node.ident.len, node.ident.str);
-          }
-        } else {
-          printf("  %%t%d =%c copy %%%.*s_addr\n", res, address_type, node.ident.len, node.ident.str);
-        }
-      }
-    }
-    set_reg_type(res, address_type);
-    return res;
-  }
-  if (node.kind == NodeKind.NK_deref) {
-    return gen(node.lhs);
-  }
-  if (node.kind == NodeKind.NK_index) {
-      Type lt;
-      get_expr_type(node.lhs, &lt);
-      int l;
-      Type tmp_type;
-      if (lt.is_slice) {
-        int slice_addr = gen_addr(node.lhs);
-        int ptr_addr = next_reg();
-        printf("  %%t%d =l add %%t%d, 8\n", ptr_addr, slice_addr);
-        set_reg_type(ptr_addr, 'l');
-        
-        l = next_reg();
-        printf("  %%t%d =l loadl %%t%d\n", l, ptr_addr);
-        set_reg_type(l, 'l');
-        
-        tmp_type.name = lt.name;
-        tmp_type.ptr_depth = lt.ptr_depth;
-        tmp_type.array_dims = lt.array_dims;
-        tmp_type.is_slice = false;
-        tmp_type.fn_type_id = lt.fn_type_id;
-      } else {
-        if (lt.array_dims > 0) {
-          l = gen_addr(node.lhs);
-        } else {
-          l = gen(node.lhs);
-        }
-        tmp_type.name = lt.name;
-        tmp_type.is_slice = false;
-        tmp_type.fn_type_id = lt.fn_type_id;
-        if (lt.array_dims > 0) {
-          tmp_type.ptr_depth = lt.ptr_depth;
-          tmp_type.array_dims = lt.array_dims - 1;
-          for (int i = 0; i < tmp_type.array_dims; i++) {
-            tmp_type.array_sizes[i] = lt.array_sizes[i + 1];
-          }
-        } else {
-          tmp_type.ptr_depth = lt.ptr_depth - 1;
-          tmp_type.array_dims = 0;
-        }
-      }
-      int r = gen(node.rhs);
-      int scale = get_type_size(&tmp_type);
-      int offset_reg = r;
-      if (scale > 1) {
-        int mul_res = next_reg();
-        printf("  %%t%d =w mul %%t%d, %d\n", mul_res, r, scale);
-        offset_reg = mul_res;
-      }
-      int add_res = next_reg();
-      if (target_layout == TargetLayout.Wasm32) {
-        printf("  %%t%d =w add %%t%d, %%t%d\n", add_res, l, offset_reg);
-        set_reg_type(add_res, 'w');
-      } else {
-        int ext_res = next_reg();
-        printf("  %%t%d =l extsw %%t%d\n", ext_res, offset_reg);
-        printf("  %%t%d =l add %%t%d, %%t%d\n", add_res, l, ext_res);
-        set_reg_type(add_res, 'l');
-      }
-      return add_res;
-  }
+  if (node.kind == NodeKind.NK_lvar) return gen_addr_lvar(node);
+  if (node.kind == NodeKind.NK_deref) return gen(node.lhs);
+  if (node.kind == NodeKind.NK_index) return gen_addr_index(node);
+  if (node.kind == NodeKind.NK_dot) return gen_addr_dot(node);
   if (node.kind == NodeKind.NK_funcall) {
     bool is_mem = false;
     FunctionSymbol* fs = resolve_funcall_symbol(node, false, &is_mem);
-    if (fs && fs.return_type.is_ref) {
-      return gen_funcall_impl(node, false);
-    }
-    error("lvalue expected");
-  }
-  if (node.kind == NodeKind.NK_dot) {
-    if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
-      error("sizeof property has no address");
-    }
-    Type lt;
-    get_expr_type(node.lhs, &lt);
-    if (lt.is_slice) {
-      int struct_addr = gen_addr(node.lhs);
-      if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) {
-        return struct_addr;
-      }
-      if (node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
-        int res = next_reg();
-        printf("  %%t%d =%c add %%t%d, 8\n", res, qbe_address_type(), struct_addr);
-        set_reg_type(res, qbe_address_type());
-        return res;
-      }
-    }
-    StructType* st = null;
-    if (lt.name != null && !lt.is_slice) {
-      st = find_struct(lt.name);
-    }
-    Member* m = null;
-    if (st) {
-      m = find_member(st, node.ident);
-    }
-    if (!m) {
-      bool is_mem = false;
-      FunctionSymbol* ufcs_fs = find_dot_ufcs(node, false, &is_mem);
-      if (ufcs_fs && ufcs_fs.return_type.is_ref) {
-        Node* call_node = new_node(NodeKind.NK_funcall);
-        call_node.lhs = node;
-        return gen_funcall_impl(call_node, false);
-      }
-      if (!st) {
-        char[100] buf;
-        const(char)* name = lt.name;
-        if (!name) name = "null";
-        snprintf(&buf[0], 100, "struct type expected for member access, got '%s'", name);
-        error(&buf[0]);
-      }
-      char[100] buf;
-      snprintf(&buf[0], 100, "member '%.*s' not found in struct '%s'",
-               node.ident.len, node.ident.str, st.name);
-      error(&buf[0]);
-    }
-    
-    int struct_addr;
-    if (lt.ptr_depth > 0) {
-      struct_addr = gen(node.lhs);
-    } else {
-      struct_addr = gen_addr(node.lhs);
-    }
-    
-    if (m.offset == 0) {
-      return struct_addr;
-    }
-    int res = next_reg();
-    printf("  %%t%d =%c add %%t%d, %d\n", res, qbe_address_type(), struct_addr, m.offset);
-    set_reg_type(res, qbe_address_type());
-    return res;
+    if (fs && fs.return_type.is_ref) return gen_funcall_impl(node, false);
   }
   error("lvalue expected");
   return 0;

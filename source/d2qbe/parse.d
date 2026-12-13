@@ -1417,6 +1417,25 @@ Node* expr() {
 //            | "for" "(" expr? ";" expr? ";" expr? ")" stmt
 //            | "return" expr ";"
 //            | Type ident ( "=" expr )? ";"
+Token* skip_balanced_tokens(Token* tok, char open, char close) {
+  if (!tok || tok.len != 1 || tok.str[0] != open) return tok;
+  int nest = 1;
+  tok = tok.next;
+  while (tok && tok.kind != TokenKind.TK_eof && nest > 0) {
+    if (tok.len == 1 && tok.str[0] == open) nest++;
+    else if (tok.len == 1 && tok.str[0] == close) nest--;
+    tok = tok.next;
+  }
+  return tok;
+}
+
+Token* skip_ptr_stars(Token* tok) {
+  while (tok && tok.len == 1 && tok.str[0] == '*') {
+    tok = tok.next;
+  }
+  return tok;
+}
+
 /**
  * Checks if the upcoming tokens look like a variable declaration statement.
  * Returns: true if it is a declaration, false otherwise.
@@ -1434,14 +1453,8 @@ bool is_decl_statement() {
                  (tok.len == 6 && strncmp(tok.str, "extern", 6) == 0))) {
     if (tok.next && tok.next.len == 1 && tok.next.str[0] == '(') {
       Token* type_tok = tok.next.next;
-      if (type_tok && is_type_name(type_tok.str, type_tok.len)) {
-        has_type_name = true;
-      }
-      tok = type_tok.next;
-      while (tok && !(tok.len == 1 && tok.str[0] == ')')) {
-        tok = tok.next;
-      }
-      if (tok) tok = tok.next;
+      if (type_tok && is_type_name(type_tok.str, type_tok.len)) has_type_name = true;
+      tok = skip_balanced_tokens(tok.next, '(', ')');
     } else {
       tok = tok.next;
     }
@@ -1452,47 +1465,15 @@ bool is_decl_statement() {
     if (tok && tok.len == 1 && tok.str[0] == '!') {
       tok = tok.next;
       if (tok && tok.len == 1 && tok.str[0] == '(') {
-        int nest = 1;
-        tok = tok.next;
-        while (tok && tok.kind != TokenKind.TK_eof) {
-          if (tok.len == 1 && tok.str[0] == '(') nest++;
-          else if (tok.len == 1 && tok.str[0] == ')') {
-            nest--;
-            if (nest == 0) {
-              tok = tok.next;
-              break;
-            }
-          }
-          tok = tok.next;
-        }
-      } else {
-        if (tok) tok = tok.next;
-        while (tok && tok.len == 1 && tok.str[0] == '*') {
-          tok = tok.next;
-        }
+        tok = skip_balanced_tokens(tok, '(', ')');
+      } else if (tok) {
+        tok = skip_ptr_stars(tok.next);
       }
     }
   }
-  while (tok && tok.len == 1 && tok.str[0] == '*') {
-    tok = tok.next;
-  }
+  tok = skip_ptr_stars(tok);
   if (tok && tok.len == 8 && strncmp(tok.str, "function", 8) == 0) {
-    tok = tok.next;
-    if (tok && tok.len == 1 && tok.str[0] == '(') {
-      int nest = 1;
-      tok = tok.next;
-      while (tok && tok.kind != TokenKind.TK_eof) {
-        if (tok.len == 1 && tok.str[0] == '(') nest++;
-        else if (tok.len == 1 && tok.str[0] == ')') {
-          nest--;
-          if (nest == 0) {
-            tok = tok.next;
-            break;
-          }
-        }
-        tok = tok.next;
-      }
-    }
+    tok = skip_balanced_tokens(tok.next, '(', ')');
     while (tok && ((tok.len == 7 && strncmp(tok.str, "nothrow", 7) == 0) ||
                    (tok.len == 4 && strncmp(tok.str, "pure", 4) == 0) ||
                    (tok.len == 1 && tok.str[0] == '@'))) {
@@ -1503,20 +1484,21 @@ bool is_decl_statement() {
         tok = tok.next;
       }
     }
-    while (tok && tok.len == 1 && tok.str[0] == '*') {
-      tok = tok.next;
-    }
+    tok = skip_ptr_stars(tok);
   }
   while (tok && tok.len == 1 && tok.str[0] == '[') {
-    int bnest = 1;
-    tok = tok.next;
-    while (tok && tok.kind != TokenKind.TK_eof && bnest > 0) {
-      if (tok.len == 1 && tok.str[0] == '[') bnest++;
-      else if (tok.len == 1 && tok.str[0] == ']') bnest--;
-      tok = tok.next;
-    }
+    tok = skip_balanced_tokens(tok, '[', ']');
   }
   return tok && tok.kind == TokenKind.TK_identifier;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "int x = 1;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "auto y = 2;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "const(int)*[4] arr;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "int function(int) fp;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "x = 1;"; token = tokenize(user_input); assert(!is_decl_statement());
 }
 
 int foreach_counter = 0;
@@ -2551,10 +2533,34 @@ Token* copy_and_substitute(TemplateSymbol* tmpl, Type* arg_type) {
   return new_head;
 }
 
+void parse_template_body_decl() {
+  if (consume(";")) return;
+  if (is_token("struct")) { parse_struct(); return; }
+  if (is_token("union")) { parse_union(); return; }
+  if (is_token("enum")) { parse_enum(); return; }
+  if (!is_type_name(token.str, token.len)) {
+    error_at(token.str, "invalid declaration in template body");
+  }
+  Type decl_type;
+  parse_type(&decl_type);
+  Token* decl_ident = consume_ident();
+  if (!decl_ident) error_at(token.str, "identifier expected in template body");
+  if (is_token("(")) {
+    add_to_code(parse_function(&decl_type, decl_ident, null, false));
+    return;
+  }
+  Node* gvar = new_node(NodeKind.NK_gvar_decl);
+  gvar.type = decl_type;
+  gvar.ident = decl_ident;
+  if (consume("=")) gvar.lhs = expr();
+  expect(";");
+  add_to_code(gvar);
+}
+
 char* resolve_template_instantiation(const(char)* base_name) {
   TemplateSymbol* tmpl = find_template(base_name);
   if (!tmpl) return cast(char*) base_name;
-  
+
   expect("!");
   Type arg_type;
   if (consume("(")) {
@@ -2570,66 +2576,20 @@ char* resolve_template_instantiation(const(char)* base_name) {
     arg_type.is_slice = false;
     arg_type.is_ref = false;
     arg_type.fn_type_id = 0;
-    while (consume("*")) {
-      arg_type.ptr_depth++;
-    }
+    while (consume("*")) arg_type.ptr_depth++;
   }
-  
+
   char* name = mangle_template_name(tmpl.name, &arg_type);
-  if (!is_type_name(name, cast(int) strlen(name))) {
-    bool func_registered = false;
-    for (int i = 0; i < registered_functions_count; i++) {
-      if (strcmp(registered_functions[i].name, name) == 0) {
-        func_registered = true;
-        break;
-      }
-    }
-    
-    if (!func_registered) {
-      Token* inst_tokens = copy_and_substitute(tmpl, &arg_type);
-      Token* tail = inst_tokens;
-      while (tail.next) {
-        tail = tail.next;
-      }
-      tail.next = token;
-      
-      token = inst_tokens;
-      while (token && token != tail.next) {
-        if (consume(";")) continue;
-        if (is_token("struct")) {
-          parse_struct();
-          continue;
-        }
-        if (is_token("union")) {
-          parse_union();
-          continue;
-        }
-        if (is_token("enum")) {
-          parse_enum();
-          continue;
-        }
-        if (is_type_name(token.str, token.len)) {
-          Type decl_type;
-          parse_type(&decl_type);
-          Token* decl_ident = consume_ident();
-          if (!decl_ident) error_at(token.str, "identifier expected in template body");
-          if (is_token("(")) {
-            add_to_code(parse_function(&decl_type, decl_ident, null, false));
-          } else {
-            Node* gvar = new_node(NodeKind.NK_gvar_decl);
-            gvar.type = decl_type;
-            gvar.ident = decl_ident;
-            if (consume("=")) {
-              gvar.lhs = expr();
-            }
-            expect(";");
-            add_to_code(gvar);
-          }
-        } else {
-          error_at(token.str, "invalid declaration in template body");
-        }
-      }
-    }
+  if (is_type_name(name, cast(int) strlen(name))) return name;
+  if (find_function(name) != null) return name;
+
+  Token* inst_tokens = copy_and_substitute(tmpl, &arg_type);
+  Token* tail = inst_tokens;
+  while (tail.next) tail = tail.next;
+  tail.next = token;
+  token = inst_tokens;
+  while (token && token != tail.next) {
+    parse_template_body_decl();
   }
   return name;
 }
