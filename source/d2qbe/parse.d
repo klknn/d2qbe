@@ -59,6 +59,9 @@ enum NodeKind {
   NK_scope_exit, // scope(exit) stmt;
   NK_scope_success, // scope(success) stmt;
   NK_scope_failure, // scope(failure) stmt;
+  NK_do_while, // do stmt while (expr);
+  NK_goto, // goto label;
+  NK_label, // label:
 }
 
 struct Type {
@@ -68,6 +71,31 @@ struct Type {
   int array_dims;
   bool is_slice;
   bool is_ref;
+  int fn_type_id;
+}
+
+struct FnType {
+  Type return_type;
+  Type[MAX_PARAM_SIZE] param_types;
+  int num_params;
+  bool is_variadic;
+}
+
+FnType[MAX_FN_TYPES] registered_fn_types;
+int registered_fn_types_count = 0;
+
+int register_fn_type(FnType* ft) {
+  assert(registered_fn_types_count < MAX_FN_TYPES, "registered_fn_types overflow");
+  registered_fn_types[registered_fn_types_count] = *ft;
+  registered_fn_types_count++;
+  return registered_fn_types_count;
+}
+
+FnType* get_fn_type(int fn_type_id) {
+  if (fn_type_id <= 0 || fn_type_id > registered_fn_types_count) {
+    return null;
+  }
+  return &registered_fn_types[fn_type_id - 1];
 }
 
 struct Member {
@@ -82,6 +110,7 @@ struct StructType {
   int members_count;
   int size;
   int alignment;
+  bool is_union;
 }
 
 StructType[MAX_STRUCTS] registered_structs;
@@ -235,8 +264,9 @@ char* mangle_function_name(const(char)* base_name, Type* params_types, int num_p
     if (t.is_slice) {
       strcat(buf, "s");
     }
-    
-    if (strcmp(t.name, "int") == 0) strcat(buf, "i");
+    if (t.fn_type_id > 0) {
+      strcat(buf, "fn");
+    } else if (strcmp(t.name, "int") == 0) strcat(buf, "i");
     else if (strcmp(t.name, "char") == 0) strcat(buf, "c");
     else if (strcmp(t.name, "bool") == 0) strcat(buf, "b");
     else if (strcmp(t.name, "void") == 0) strcat(buf, "v");
@@ -355,11 +385,38 @@ void register_type(const(char)* name) {
   known_types[known_types_count++] = name;
 }
 
+bool is_type_qualifier(const(char)* str, int len) {
+  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
+  if (len == 9 && strncmp(str, "immutable", 9) == 0) return true;
+  if (len == 5 && strncmp(str, "inout", 5) == 0) return true;
+  if (len == 6 && strncmp(str, "shared", 6) == 0) return true;
+  return false;
+}
+
+bool consume_type_qualifier() {
+  return consume("const") || consume("immutable") || consume("inout") || consume("shared");
+}
+
+bool consume_attr() {
+  if (consume("private") || consume("public") || consume("package") ||
+      consume("export") || consume("nothrow") || consume("pure")) {
+    return true;
+  }
+  if (consume("@")) {
+    Token* attr_tok = consume_ident();
+    if (!attr_tok) {
+      error_at(token.str, "attribute name expected after '@'");
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * Checks if the given string is a registered type name.
  */
 bool is_type_name(const(char)* str, int len) {
-  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
+  if (is_type_qualifier(str, len)) return true;
   if (len == 6 && strncmp(str, "extern", 6) == 0) return true;
   for (int i = 0; i < known_types_count; i++) {
     if (strlen(known_types[i]) == len && strncmp(known_types[i], str, len) == 0) {
@@ -385,14 +442,21 @@ void init_types() {
   // compatibility without inventing a distinct QBE integer type.
   register_type("uint");
   register_type("char");
+  register_type("wchar");
+  register_type("dchar");
+  register_type("byte");
   register_type("ubyte");
+  register_type("short");
   register_type("ushort");
+  register_type("long");
+  register_type("ulong");
   register_type("bool");
   register_type("void");
   register_type("float");
   register_type("double");
   register_type("FILE");
   register_type("size_t");
+  register_type("ptrdiff_t");
 }
 
 /**
@@ -407,17 +471,17 @@ int get_type_size(Type* t) {
     return target_pointer_size() * 2;
   }
   int base_size;
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
     base_size = target_pointer_size();
   } else {
     base_size = 4;
-    if (strcmp(t.name, "int") == 0) base_size = 4;
+    if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) base_size = 4;
     else if (strcmp(t.name, "float") == 0) base_size = 4;
-    else if (strcmp(t.name, "double") == 0) base_size = 8;
-    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
-    else if (strcmp(t.name, "ushort") == 0) base_size = 2;
+    else if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) base_size = 8;
+    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
+    else if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) base_size = 2;
     else if (strcmp(t.name, "void") == 0) base_size = 1;
-    else if (strcmp(t.name, "size_t") == 0) base_size = target_pointer_size();
+    else if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) base_size = target_pointer_size();
     else {
       StructType* st = find_struct(t.name);
       if (st) {
@@ -440,12 +504,13 @@ int get_type_size(Type* t) {
  */
 int get_type_alignment(Type* t) {
   if (t.is_slice) return target_pointer_size();
-  if (t.ptr_depth > 0) return target_pointer_size();
-  if (strcmp(t.name, "int") == 0) return 4;
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) return target_pointer_size();
+  if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 4;
   if (strcmp(t.name, "float") == 0) return 4;
-  if (strcmp(t.name, "double") == 0) return 8;
-  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
-  if (strcmp(t.name, "ushort") == 0) return 2;
+  if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return 8;
+  if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) return target_pointer_size();
+  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
+  if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) return 2;
   StructType* st = find_struct(t.name);
   if (st) {
     return st.alignment;
@@ -503,11 +568,12 @@ void parse_type(Type* out_type) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   for (int i = 0; i < 5; i++) {
     t.array_sizes[i] = 0;
   }
   bool is_const_paren = false;
-  while (consume("const")) {
+  while (consume_type_qualifier()) {
     if (consume("(")) {
       parse_type(&t);
       expect(")");
@@ -545,6 +611,8 @@ void parse_type(Type* out_type) {
       t.name = al.target_type.name;
       t.ptr_depth = al.target_type.ptr_depth;
       t.array_dims = al.target_type.array_dims;
+      t.is_slice = al.target_type.is_slice;
+      t.fn_type_id = al.target_type.fn_type_id;
       for (int i = 0; i < t.array_dims; i++) {
         t.array_sizes[i] = al.target_type.array_sizes[i];
       }
@@ -552,11 +620,47 @@ void parse_type(Type* out_type) {
       t.name = name;
       t.ptr_depth = 0;
       t.array_dims = 0;
+      t.fn_type_id = 0;
     }
   }
   
   while (consume("*")) {
     t.ptr_depth++;
+  }
+  if (consume("function")) {
+    FnType ft;
+    ft.return_type = t;
+    ft.num_params = 0;
+    ft.is_variadic = false;
+    expect("(");
+    while (!consume(")")) {
+      if (consume("...")) {
+        ft.is_variadic = true;
+        expect(")");
+        break;
+      }
+      assert(ft.num_params < MAX_PARAM_SIZE);
+      bool is_param_ref = consume("ref");
+      parse_type(&ft.param_types[ft.num_params]);
+      ft.param_types[ft.num_params].is_ref = is_param_ref;
+      // Optional parameter name
+      if (token.kind == TokenKind.TK_identifier &&
+          token.next && (token.next.len == 1 && (token.next.str[0] == ',' || token.next.str[0] == ')'))) {
+        consume_ident();
+      }
+      ft.num_params++;
+      consume(",");
+    }
+    while (consume_attr()) {}
+    int fn_id = register_fn_type(&ft);
+    t.name = "__fnptr";
+    t.ptr_depth = 0;
+    t.array_dims = 0;
+    t.is_slice = false;
+    t.fn_type_id = fn_id;
+    while (consume("*")) {
+      t.ptr_depth++;
+    }
   }
   while (consume("[")) {
     if (consume("]")) {
@@ -612,6 +716,7 @@ struct Node {
   bool is_decl_only; // for NodeKind.NK_defun
   bool is_variadic; // for NodeKind.NK_defun
   bool is_extern_c; // for NodeKind.NK_defun
+  bool is_static; // for static local NodeKind.NK_var_decl
   char* mangled_name; // for NodeKind.NK_defun
 }
 
@@ -1194,6 +1299,15 @@ Node* primary() {
         dot_node.ident = mem_tok;
         node = dot_node;
       }
+    } else if (consume("(")) {
+      Node* call = new_node(NodeKind.NK_funcall);
+      call.lhs = node;
+      NodeList* args = &call.args;
+      while (!consume(")")) {
+        args = push_back(args, expr());
+        consume(",");
+      }
+      node = call;
     } else if (consume("++")) {
       Node* inc = new_node(NodeKind.NK_post_inc);
       inc.lhs = node;
@@ -1528,8 +1642,8 @@ bool is_decl_statement() {
   }
   Token* tok = token;
   bool has_type_name = false;
-  while (tok && (tok.len == 5 && strncmp(tok.str, "const", 5) == 0 ||
-                 tok.len == 6 && strncmp(tok.str, "extern", 6) == 0)) {
+  while (tok && (is_type_qualifier(tok.str, tok.len) ||
+                 (tok.len == 6 && strncmp(tok.str, "extern", 6) == 0))) {
     if (tok.next && tok.next.len == 1 && tok.next.str[0] == '(') {
       Token* type_tok = tok.next.next;
       if (type_tok && is_type_name(type_tok.str, type_tok.len)) {
@@ -1574,6 +1688,37 @@ bool is_decl_statement() {
   while (tok && tok.len == 1 && tok.str[0] == '*') {
     tok = tok.next;
   }
+  if (tok && tok.len == 8 && strncmp(tok.str, "function", 8) == 0) {
+    tok = tok.next;
+    if (tok && tok.len == 1 && tok.str[0] == '(') {
+      int nest = 1;
+      tok = tok.next;
+      while (tok && tok.kind != TokenKind.TK_eof) {
+        if (tok.len == 1 && tok.str[0] == '(') nest++;
+        else if (tok.len == 1 && tok.str[0] == ')') {
+          nest--;
+          if (nest == 0) {
+            tok = tok.next;
+            break;
+          }
+        }
+        tok = tok.next;
+      }
+    }
+    while (tok && ((tok.len == 7 && strncmp(tok.str, "nothrow", 7) == 0) ||
+                   (tok.len == 4 && strncmp(tok.str, "pure", 4) == 0) ||
+                   (tok.len == 1 && tok.str[0] == '@'))) {
+      if (tok.len == 1 && tok.str[0] == '@') {
+        tok = tok.next;
+        if (tok) tok = tok.next;
+      } else {
+        tok = tok.next;
+      }
+    }
+    while (tok && tok.len == 1 && tok.str[0] == '*') {
+      tok = tok.next;
+    }
+  }
   while (tok && tok.len == 1 && tok.str[0] == '[') {
     int bnest = 1;
     tok = tok.next;
@@ -1615,6 +1760,7 @@ Node* parse_foreach() {
   type1.array_dims = 0;
   type1.is_slice = false;
   type1.is_ref = false;
+  type1.fn_type_id = 0;
   
   bool is_ref1 = consume("ref");
   
@@ -1644,6 +1790,7 @@ Node* parse_foreach() {
   type2.array_dims = 0;
   type2.is_slice = false;
   type2.is_ref = false;
+  type2.fn_type_id = 0;
   
   bool is_ref2 = false;
   if (consume(",")) {
@@ -1939,7 +2086,31 @@ Node* stmt() {
     if (token.next && token.next.len == 7 && strncmp(token.next.str, "foreach", 7) == 0) {
       return parse_static_foreach(false);
     }
-    error_at(token.str, "static assert, static if, or static foreach expected");
+    expect("static");
+    Type t;
+    if (consume("auto")) {
+      t.name = "auto";
+      t.ptr_depth = 0;
+      t.array_dims = 0;
+      t.is_slice = false;
+      t.is_ref = false;
+      t.fn_type_id = 0;
+    } else {
+      parse_type(&t);
+    }
+    Token* ident = consume_ident();
+    if (!ident) {
+      error_at(token.str, "variable name expected after static");
+    }
+    Node* node = new_node(NodeKind.NK_var_decl);
+    node.type = t;
+    node.ident = ident;
+    node.is_static = true;
+    if (consume("=")) {
+      node.lhs = expr();
+    }
+    expect(";");
+    return node;
   }
   if (is_token("version")) {
     return parse_version(false);
@@ -1964,6 +2135,7 @@ Node* stmt() {
       t.array_dims = 0;
       t.is_slice = false;
       t.is_ref = false;
+      t.fn_type_id = 0;
     } else {
       parse_type(&t);
     }
@@ -2001,6 +2173,22 @@ Node* stmt() {
     expect(";");
     return node;
   }
+  if (consume("goto")) {
+    Token* lbl = consume_ident();
+    if (!lbl) error_at(token.str, "label name expected after goto");
+    expect(";");
+    Node* node = new_node(NodeKind.NK_goto);
+    node.ident = lbl;
+    return node;
+  }
+  if (token.kind == TokenKind.TK_identifier && token.next &&
+      token.next.kind == TokenKind.TK_reserved && token.next.len == 1 && token.next.str[0] == ':') {
+    Token* lbl = consume_ident();
+    expect(":");
+    Node* node = new_node(NodeKind.NK_label);
+    node.ident = lbl;
+    return node;
+  }
   if (consume("return")) {
     Node* node = new_node(NodeKind.NK_return_);
     if (!consume(";")) {
@@ -2025,7 +2213,8 @@ Node* stmt() {
             error_at(token.str, "switch case fallthrough is disallowed; case must end with break, return, or continue");
           }
           check_terminator = true;
-        } else if (curr.value.kind == NodeKind.NK_break_ || curr.value.kind == NodeKind.NK_return_ || curr.value.kind == NodeKind.NK_continue_) {
+        } else if (curr.value.kind == NodeKind.NK_break_ || curr.value.kind == NodeKind.NK_return_ ||
+                   curr.value.kind == NodeKind.NK_continue_ || curr.value.kind == NodeKind.NK_goto) {
           check_terminator = false;
         }
       }
@@ -2076,6 +2265,17 @@ Node* stmt() {
     node.then = stmt();
     return node;
   }
+  else if (consume("do")) {
+    Node* node = new_node(NodeKind.NK_do_while);
+    node.then = stmt();
+    expect("while");
+    expect("(");
+    node.cond = expr();
+    check_not_assign(node.cond, "assignment cannot be used as a condition");
+    expect(")");
+    expect(";");
+    return node;
+  }
   else if (is_token("foreach") || is_token("foreach_reverse")) {
     return parse_foreach();
   }
@@ -2119,10 +2319,14 @@ Node* stmt() {
  * Parses a struct declaration and registers its type and layout.
  * EBNF: struct_decl = "struct" ident "{" (Type ident ";")* "}"
  */
-void parse_struct() {
-  expect("struct");
+void parse_struct_or_union(bool is_union) {
+  if (is_union) {
+    expect("union");
+  } else {
+    expect("struct");
+  }
   Token* name_tok = consume_ident();
-  if (!name_tok) error_at(token.str, "struct name expected");
+  if (!name_tok) error_at(token.str, is_union ? "union name expected" : "struct name expected");
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
   
@@ -2133,9 +2337,11 @@ void parse_struct() {
   st.members_count = 0;
   st.size = 0;
   st.alignment = 1;
+  st.is_union = is_union;
   
   expect("{");
   while (!consume("}")) {
+    while (consume_attr()) {}
     if (is_token("this")) {
       consume("this");
       Type ret_type;
@@ -2143,6 +2349,8 @@ void parse_struct() {
       ret_type.ptr_depth = 0;
       ret_type.array_dims = 0;
       ret_type.is_slice = false;
+      ret_type.is_ref = false;
+      ret_type.fn_type_id = 0;
       
       char[256] mangled;
       snprintf(&mangled[0], 256, "_D_struct_%s___ctor", name);
@@ -2165,6 +2373,8 @@ void parse_struct() {
       ret_type.ptr_depth = 0;
       ret_type.array_dims = 0;
       ret_type.is_slice = false;
+      ret_type.is_ref = false;
+      ret_type.fn_type_id = 0;
       
       char[256] mangled;
       snprintf(&mangled[0], 256, "_D_struct_%s___dtor", name);
@@ -2210,16 +2420,22 @@ void parse_struct() {
     int mem_size = get_type_size(&t);
     int mem_align = get_type_alignment(&t);
     
-    st.size = ((st.size + mem_align - 1) / mem_align) * mem_align;
-    
     Member m;
     m.name = mem_name;
     m.type = t;
-    m.offset = st.size;
+    if (is_union) {
+      m.offset = 0;
+      if (mem_size > st.size) {
+        st.size = mem_size;
+      }
+    } else {
+      st.size = ((st.size + mem_align - 1) / mem_align) * mem_align;
+      m.offset = st.size;
+      st.size = st.size + mem_size;
+    }
     
     assert(st.members_count < MAX_STRUCT_MEMBERS, "struct members overflow");
     st.members[st.members_count++] = m;
-    st.size = st.size + mem_size;
     if (mem_align > st.alignment) {
       st.alignment = mem_align;
     }
@@ -2229,6 +2445,14 @@ void parse_struct() {
   
   assert(registered_structs_count < MAX_STRUCTS, "registered_structs overflow");
   registered_structs[registered_structs_count++] = st;
+}
+
+void parse_struct() {
+  parse_struct_or_union(false);
+}
+
+void parse_union() {
+  parse_struct_or_union(true);
 }
 
 /**
@@ -2534,6 +2758,9 @@ char* resolve_template_instantiation(const(char)* base_name) {
     memcpy(cast(char*)arg_type.name, tok.str, tok.len);
     arg_type.ptr_depth = 0;
     arg_type.array_dims = 0;
+    arg_type.is_slice = false;
+    arg_type.is_ref = false;
+    arg_type.fn_type_id = 0;
     while (consume("*")) {
       arg_type.ptr_depth++;
     }
@@ -2562,6 +2789,10 @@ char* resolve_template_instantiation(const(char)* base_name) {
         if (consume(";")) continue;
         if (is_token("struct")) {
           parse_struct();
+          continue;
+        }
+        if (is_token("union")) {
+          parse_union();
           continue;
         }
         if (is_token("enum")) {
@@ -2711,6 +2942,8 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   
   register_function(mangled, original_name, is_extern_c, (struct_name != null), node.is_variadic, i, ret_type, &node.params_types[0]);
 
+  while (consume_attr() || consume_type_qualifier()) {}
+
   if (consume(";")) {
     node.is_decl_only = true;
   } else {
@@ -2736,12 +2969,17 @@ void parse_top_level() {
   if (consume(";")) {
     return;
   }
+  while (consume_attr()) {}
   if (consume("unittest")) {
     stmt();
     return;
   }
   if (is_token("struct")) {
     parse_struct();
+    return;
+  }
+  if (is_token("union")) {
+    parse_union();
     return;
   }
   if (is_token("enum")) {
@@ -2811,6 +3049,8 @@ void parse_top_level() {
       is_extern_c = true;
     } else if (consume("__gshared")) {
       // Ignore __gshared keyword
+    } else if (consume_attr()) {
+      // Ignore function/declaration attributes
     } else {
       break;
     }
@@ -3329,6 +3569,125 @@ unittest {
   assert(ca.rhs.lhs.kind == NodeKind.NK_lvar);
   assert(strncmp(ca.rhs.lhs.ident.str, "x", 1) == 0);
   assert(ca.rhs.rhs.kind == NodeKind.NK_num && ca.rhs.rhs.val == 42);
+
+  // Test Phase 9.6 Slice 1: byte, short, long, ulong, ptrdiff_t, wchar, dchar
+  user_input = cast(char*) "byte b; short s; long l; ulong ul; ptrdiff_t pd; wchar wc; dchar dc;";
+  token = tokenize(user_input);
+  Node* pb = stmt();
+  assert(pb != null && pb.kind == NodeKind.NK_var_decl && strcmp(pb.type.name, "byte") == 0);
+  assert(get_type_size(&pb.type) == 1 && get_type_alignment(&pb.type) == 1);
+  Node* ps = stmt();
+  assert(ps != null && ps.kind == NodeKind.NK_var_decl && strcmp(ps.type.name, "short") == 0);
+  assert(get_type_size(&ps.type) == 2 && get_type_alignment(&ps.type) == 2);
+  Node* pl = stmt();
+  assert(pl != null && pl.kind == NodeKind.NK_var_decl && strcmp(pl.type.name, "long") == 0);
+  assert(get_type_size(&pl.type) == 8 && get_type_alignment(&pl.type) == 8);
+  Node* pul = stmt();
+  assert(pul != null && pul.kind == NodeKind.NK_var_decl && strcmp(pul.type.name, "ulong") == 0);
+  assert(get_type_size(&pul.type) == 8 && get_type_alignment(&pul.type) == 8);
+  Node* ppd = stmt();
+  assert(ppd != null && ppd.kind == NodeKind.NK_var_decl && strcmp(ppd.type.name, "ptrdiff_t") == 0);
+  assert(get_type_size(&ppd.type) == 8 && get_type_alignment(&ppd.type) == 8);
+  Node* pwc = stmt();
+  assert(pwc != null && pwc.kind == NodeKind.NK_var_decl && strcmp(pwc.type.name, "wchar") == 0);
+  assert(get_type_size(&pwc.type) == 2 && get_type_alignment(&pwc.type) == 2);
+  Node* pdc = stmt();
+  assert(pdc != null && pdc.kind == NodeKind.NK_var_decl && strcmp(pdc.type.name, "dchar") == 0);
+  assert(get_type_size(&pdc.type) == 4 && get_type_alignment(&pdc.type) == 4);
+
+  // Test Phase 9.6 Slice 2: union parsing and layout
+  registered_structs_count = 0;
+  user_input = cast(char*) "union U { char c; int i; long l; }";
+  token = tokenize(user_input);
+  program();
+  StructType* ut = find_struct("U");
+  assert(ut != null);
+  assert(ut.is_union);
+  assert(ut.members_count == 3);
+  assert(ut.members[0].offset == 0);
+  assert(ut.members[1].offset == 0);
+  assert(ut.members[2].offset == 0);
+  assert(ut.size == 8);
+  assert(ut.alignment == 8);
+
+  // Test Phase 9.6 Slice 3: do-while parsing
+  user_input = cast(char*) "do { x = x + 1; } while (x < 5);";
+  token = tokenize(user_input);
+  Node* dw = stmt();
+  assert(dw != null && dw.kind == NodeKind.NK_do_while);
+  assert(dw.then != null && dw.then.kind == NodeKind.NK_block);
+  assert(dw.cond != null && dw.cond.kind == NodeKind.NK_lt_op);
+
+  // Test Phase 9.6 Slice 4: goto and label parsing
+  user_input = cast(char*) "goto end; end: x = 1;";
+  token = tokenize(user_input);
+  Node* gt = stmt();
+  assert(gt != null && gt.kind == NodeKind.NK_goto);
+  assert(gt.ident != null && gt.ident.len == 3 && strncmp(gt.ident.str, "end", 3) == 0);
+  Node* lb = stmt();
+  assert(lb != null && lb.kind == NodeKind.NK_label);
+  assert(lb.ident != null && lb.ident.len == 3 && strncmp(lb.ident.str, "end", 3) == 0);
+
+  // Test Phase 9.6 Slice 5: immutable/inout/shared qualifiers and attributes
+  user_input = cast(char*) "immutable int ix = 1; immutable(char)* icp; shared(int)* sip; inout(int)* iop;";
+  token = tokenize(user_input);
+  Node* q1 = stmt();
+  assert(q1 != null && q1.kind == NodeKind.NK_var_decl && strcmp(q1.type.name, "int") == 0);
+  Node* q2 = stmt();
+  assert(q2 != null && q2.kind == NodeKind.NK_var_decl && strcmp(q2.type.name, "char") == 0 && q2.type.ptr_depth == 1);
+  Node* q3 = stmt();
+  assert(q3 != null && q3.kind == NodeKind.NK_var_decl && strcmp(q3.type.name, "int") == 0 && q3.type.ptr_depth == 1);
+  Node* q4 = stmt();
+  assert(q4 != null && q4.kind == NodeKind.NK_var_decl && strcmp(q4.type.name, "int") == 0 && q4.type.ptr_depth == 1);
+
+  registered_functions_count = 0;
+  user_input = cast(char*) "private @nogc nothrow pure int qfn(immutable int a) @safe { return a; }";
+  token = tokenize(user_input);
+  program();
+  assert(registered_functions_count == 1);
+  assert(strcmp(registered_functions[0].unmangled_name, "qfn") == 0);
+
+  // Test Phase 9.6 Slice 6: function pointer type parsing
+  user_input = cast(char*) "int function(int, int) fp;";
+  token = tokenize(user_input);
+  Node* fpn = stmt();
+  assert(fpn != null && fpn.kind == NodeKind.NK_var_decl);
+  assert(fpn.type.fn_type_id > 0);
+  assert(get_type_size(&fpn.type) == target_pointer_size());
+  FnType* ft = get_fn_type(fpn.type.fn_type_id);
+  assert(ft != null && ft.num_params == 2);
+  assert(strcmp(ft.return_type.name, "int") == 0);
+
+  // Test Phase 9.6 Slice 7: static local variable parsing
+  user_input = cast(char*) "static int counter = 10;";
+  token = tokenize(user_input);
+  Node* sl = stmt();
+  assert(sl != null && sl.kind == NodeKind.NK_var_decl);
+  assert(sl.is_static);
+  assert(strcmp(sl.type.name, "int") == 0);
+  assert(sl.lhs != null && sl.lhs.kind == NodeKind.NK_num && sl.lhs.val == 10);
+
+  // Test UFCS parsing: x.add(2) and chained x.inc().dbl()
+  user_input = cast(char*) "x.add(2);";
+  token = tokenize(user_input);
+  Node* ufcs1 = stmt();
+  assert(ufcs1 != null && ufcs1.kind == NodeKind.NK_funcall);
+  assert(ufcs1.lhs != null && ufcs1.lhs.kind == NodeKind.NK_dot);
+  assert(ufcs1.lhs.lhs != null && ufcs1.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs1.lhs.ident.str, "add", 3) == 0);
+  assert(ufcs1.args.value != null && ufcs1.args.value.kind == NodeKind.NK_num && ufcs1.args.value.val == 2);
+
+  user_input = cast(char*) "x.inc().dbl();";
+  token = tokenize(user_input);
+  Node* ufcs2 = stmt();
+  assert(ufcs2 != null && ufcs2.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs != null && ufcs2.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.ident.str, "dbl", 3) == 0);
+  assert(ufcs2.lhs.lhs != null && ufcs2.lhs.lhs.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.ident.str, "inc", 3) == 0);
+  assert(ufcs2.lhs.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.lhs.ident.str, "x", 1) == 0);
 
   // Test ref parameter parsing and mangling (Phase 9.3)
   registered_functions_count = 0;

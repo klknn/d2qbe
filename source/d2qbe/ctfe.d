@@ -77,6 +77,7 @@ void ctfe_init_int_type(Type* t) {
   t.array_dims = 0;
   t.is_slice = false;
   t.is_ref = false;
+  t.fn_type_id = 0;
   for (int i = 0; i < 5; i++) {
     t.array_sizes[i] = 0;
   }
@@ -1011,6 +1012,7 @@ bool ctfe_call_defun(Node* fn, CtfeFrame* caller_frame, NodeList* arg_nodes,
     this_type.array_dims = 0;
     this_type.is_slice = false;
     this_type.is_ref = false;
+    this_type.fn_type_id = 0;
     for (int k = 0; k < 5; k++) this_type.array_sizes[k] = 0;
 
     CtfeVar* tv = ctfe_add_var(&callee, fn.params[0], &this_type, false, null);

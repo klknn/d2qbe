@@ -188,13 +188,26 @@ bool is_keyword(const char* p) {
   if (len == 2 && strncmp(p, "if", 2) == 0) return true;
   if (len == 4 && strncmp(p, "else", 4) == 0) return true;
   if (len == 5 && strncmp(p, "while", 5) == 0) return true;
+  if (len == 2 && strncmp(p, "do", 2) == 0) return true;
+  if (len == 4 && strncmp(p, "goto", 4) == 0) return true;
   if (len == 3 && strncmp(p, "for", 3) == 0) return true;
   if (len == 3 && strncmp(p, "ref", 3) == 0) return true;
   if (len == 6 && strncmp(p, "struct", 6) == 0) return true;
+  if (len == 5 && strncmp(p, "union", 5) == 0) return true;
+  if (len == 8 && strncmp(p, "function", 8) == 0) return true;
   if (len == 4 && strncmp(p, "enum", 4) == 0) return true;
   if (len == 4 && strncmp(p, "cast", 4) == 0) return true;
   if (len == 6 && strncmp(p, "sizeof", 6) == 0) return true;
   if (len == 5 && strncmp(p, "const", 5) == 0) return true;
+  if (len == 9 && strncmp(p, "immutable", 9) == 0) return true;
+  if (len == 5 && strncmp(p, "inout", 5) == 0) return true;
+  if (len == 6 && strncmp(p, "shared", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "private", 7) == 0) return true;
+  if (len == 6 && strncmp(p, "public", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "package", 7) == 0) return true;
+  if (len == 6 && strncmp(p, "export", 6) == 0) return true;
+  if (len == 7 && strncmp(p, "nothrow", 7) == 0) return true;
+  if (len == 4 && strncmp(p, "pure", 4) == 0) return true;
   if (len == 6 && strncmp(p, "extern", 6) == 0) return true;
   if (len == 8 && strncmp(p, "unittest", 8) == 0) return true;
   if (len == 8 && strncmp(p, "continue", 8) == 0) return true;
@@ -294,7 +307,7 @@ Token* tokenize(char* p) {
       continue;
     }
     // single-punct reserved.
-    if (strchr("+-*/()<>=;{},&.|[]!^~%:?", *p)) {
+    if (strchr("+-*/()<>=;{},&.|[]!^~%:?@", *p)) {
       cur = new_token(TokenKind.TK_reserved, cur, p++, 1);
       continue;
     }
@@ -383,7 +396,7 @@ int parse_float_literal_length(const(char)* p) {
   bool is_float = false;
   
   if (*s == '.') {
-    if (*(s + 1) == '.') {
+    if (*(s + 1) == '.' || isalpha(*(s + 1)) || *(s + 1) == '_') {
       return 0;
     }
     is_float = true;
@@ -425,4 +438,20 @@ unittest {
   assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 3 && strncmp(tok.str, "<<=", 3) == 0);
   tok = tok.next;
   assert(tok != null && tok.kind == TokenKind.TK_eof);
+
+  // UFCS on integer literal: 5.add(2) must tokenize as 5, ., add, (, 2, )
+  tok = tokenize(cast(char*) "5.add(2)");
+  assert(tok != null && tok.kind == TokenKind.TK_num && tok.val == 5);
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 1 && tok.str[0] == '.');
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_identifier && tok.len == 3 && strncmp(tok.str, "add", 3) == 0);
+
+  // UFCS on float literal: 1.5.add(2.5) must tokenize as 1.5, ., add, (, 2.5, )
+  tok = tokenize(cast(char*) "1.5.add(2.5)");
+  assert(tok != null && tok.kind == TokenKind.TK_float_literal && tok.len == 3 && strncmp(tok.str, "1.5", 3) == 0);
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_reserved && tok.len == 1 && tok.str[0] == '.');
+  tok = tok.next;
+  assert(tok != null && tok.kind == TokenKind.TK_identifier && tok.len == 3 && strncmp(tok.str, "add", 3) == 0);
 }

@@ -103,6 +103,13 @@ assert_v2 0 "$(cat test/control_test.d)"
 assert_v2 0 "$(cat test/logical_test.d)"
 assert_v2 0 "$(cat test/enum_test.d)"
 assert_v2 0 "$(cat test/struct_test.d)"
+assert_v2 0 "$(cat test/core_primitives_test.d)"
+assert_v2 0 "$(cat test/union_test.d)"
+assert_v2 0 "$(cat test/dowhile_test.d)"
+assert_v2 0 "$(cat test/goto_test.d)"
+assert_v2 0 "$(cat test/qualifiers_test.d)"
+assert_v2 0 "$(cat test/fnptr_test.d)"
+assert_v2 0 "$(cat test/static_local_test.d)"
 assert_v2 0 "$(cat test/ref_test.d)"
 assert_v2 0 "$(cat test/ctfe_test.d)"
 
@@ -115,6 +122,7 @@ assert_v2 0 "$(cat test/queen_test.d)"
 assert_v2 0 "$(cat test/switch_test.d)"
 assert_v2 0 "$(cat test/multidim_test.d)"
 assert_v2 0 "$(cat test/template_test.d)"
+assert_v2 0 "$(cat test/ufcs_test.d)"
 
 # ==============================================================================
 # Death Tests (Assert failure resulting in non-zero exit)
@@ -127,8 +135,10 @@ assert_v2 1 "extern(C) int main() { assert(0); return 0; }"
 assert_compile_fail "extern(C) int main() { int x; if (x = 1) {} return 0; }"
 assert_compile_fail "extern(C) int main() { int x; int* p = &x; int res = 0 && (*p = 1); return 0; }"
 assert_compile_fail "extern(C) int main() { int x = 3; switch (x) { case 3: x = 30; case 4: x = 35; break; default: break; } return 0; }"
+assert_compile_fail "extern(C) int main() { int x = 1; int y = x.no_such_ufcs_fn(2); return y; }"
 assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { inc(5); return 0; }"
 assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { int a = 1; inc(a + 1); return 0; }"
+assert_compile_fail "void inc(ref int x) { x = x + 1; } extern(C) int main() { 5.inc(); return 0; }"
 assert_compile_fail "int fib(int n) { if (n <= 1) return n; return fib(n - 1) + fib(n - 2); } static assert(fib(5) == 999); extern(C) int main() { return 0; }"
 assert_compile_fail "int inf() { while (1) {} return 0; } enum X = inf(); extern(C) int main() { return X; }"
 assert_compile_fail "extern(C) int ext_fn(); enum X = ext_fn(); extern(C) int main() { return X; }"
@@ -137,7 +147,7 @@ assert_compile_fail "extern(C) int ext_fn(); enum X = ext_fn(); extern(C) int ma
 # Reference Compiler Verification (LDC)
 # ==============================================================================
 echo "Running LDC reference compiler verification on all test files..."
-for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d; do
+for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/ufcs_test.d; do
   echo "Verifying $test_file with LDC..."
   ldc2 $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
   actual_ldc="$?"
