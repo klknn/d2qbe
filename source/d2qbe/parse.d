@@ -53,8 +53,6 @@ unittest {
 
 }
 
-int parse_const_expr();
-
 /**
  * Parses a type declaration (e.g. const(int)*[10]).
  */
@@ -312,7 +310,6 @@ struct Node {
   char* mangled_name; // for NodeKind.NK_defun
 }
 
-Node* expr();
 extern (C) int ctfe_eval_const(Node* node);
 
 int eval_const_expr(Node* node) {
@@ -424,9 +421,6 @@ unittest {
   assert(eval_const_expr(const_node) == 1);
 
 }
-
-Node* stmt();
-void parse_top_level();
 
 bool is_version_active(Token* ident) {
   version (Windows) {

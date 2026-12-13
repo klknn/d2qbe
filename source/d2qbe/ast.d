@@ -373,8 +373,6 @@ void parse_module_decl() {
   }
 }
 
-void parse_import_decl();
-
 const(char)*[MAX_KNOWN_TYPES] known_types;
 int known_types_count = 0;
 
