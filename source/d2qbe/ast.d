@@ -1,0 +1,567 @@
+module d2qbe.ast;
+
+import d2qbe.tokenize;
+import d2qbe.c_declarations;
+import d2qbe.config;
+
+extern (C) void* get_stderr();
+
+enum NodeKind {
+  NK_add, // +
+  NK_sub, // -
+  NK_mul, // *
+  NK_div, // /
+  NK_lt_op, // <
+  NK_le, // <=
+  NK_eq, // ==
+  NK_ne, // !=
+  NK_num, // -?[0-9]+
+  NK_assign, // int x = 1
+  NK_lvar, // x
+  NK_return_, // return x
+  NK_if_, // if (...) ...
+  NK_while_, // while (...) ...
+  NK_for_, // for (...) ...
+  NK_block, // { ... }
+  NK_funcall, // f(...)
+  NK_defun, // f(...) { ... }
+  NK_addr, // &...
+  NK_deref, // *...
+  NK_var_decl, // Type x; or Type x = init;
+  NK_gvar_decl, // Type x; at global scope
+  NK_cast_, // cast(Type) expr
+  NK_index, // x[y]
+  NK_str_literal, // "hello"
+  NK_assert_, // assert(x)
+  NK_dot, // x.y
+  NK_logical_and, // &&
+  NK_logical_or, // ||
+  NK_logical_not, // !
+  NK_pre_inc, // ++x
+  NK_pre_dec, // --x
+  NK_post_inc, // x++
+  NK_post_dec, // x--
+  NK_continue_, // continue;
+  NK_break_, // break;
+  NK_mod, // %
+  NK_bitwise_and, // &
+  NK_bitwise_or, // |
+  NK_bitwise_xor, // ^
+  NK_bitwise_not, // ~
+  NK_lshift, // <<
+  NK_rshift, // >>
+  NK_switch_, // switch (x) { ... }
+  NK_case_, // case val:
+  NK_default_, // default:
+  NK_slice, // x[start .. end]
+  NK_ternary, // cond ? then : else
+  NK_float_num, // float or double literal
+  NK_scope_exit, // scope(exit) stmt;
+  NK_scope_success, // scope(success) stmt;
+  NK_scope_failure, // scope(failure) stmt;
+  NK_foreach, // foreach / foreach_reverse over array, slice, or range
+  NK_do_while, // do stmt while (expr);
+  NK_goto, // goto label;
+  NK_label, // label:
+}
+
+struct Type {
+  const(char)* name;
+  int ptr_depth;
+  int[5] array_sizes;
+  int array_dims;
+  bool is_slice;
+  bool is_ref;
+  int fn_type_id;
+}
+
+struct FnType {
+  Type return_type;
+  Type[MAX_PARAM_SIZE] param_types;
+  int num_params;
+  bool is_variadic;
+}
+
+FnType[MAX_FN_TYPES] registered_fn_types;
+int registered_fn_types_count = 0;
+
+int register_fn_type(FnType* ft) {
+  assert(registered_fn_types_count < MAX_FN_TYPES, "registered_fn_types overflow");
+  registered_fn_types[registered_fn_types_count] = *ft;
+  registered_fn_types_count++;
+  return registered_fn_types_count;
+}
+
+FnType* get_fn_type(int fn_type_id) {
+  if (fn_type_id <= 0 || fn_type_id > registered_fn_types_count) {
+    return null;
+  }
+  return &registered_fn_types[fn_type_id - 1];
+}
+
+struct Member {
+  const(char)* name;
+  Type type;
+  int offset;
+}
+
+struct StructType {
+  const(char)* name;
+  Member[MAX_STRUCT_MEMBERS] members;
+  int members_count;
+  int size;
+  int alignment;
+  bool is_union;
+}
+
+StructType[MAX_STRUCTS] registered_structs;
+int registered_structs_count = 0;
+
+struct TemplateSymbol {
+  const(char)* name;
+  const(char)* param_name;
+  Token* body_start;
+  Token* body_end;
+}
+TemplateSymbol[MAX_TEMPLATES] registered_templates;
+int registered_templates_count = 0;
+
+struct TypeAlias {
+  const(char)* alias_name;
+  Type target_type;
+}
+TypeAlias[MAX_ALIASES] registered_aliases;
+int registered_aliases_count = 0;
+
+const(char)*[MAX_MODULES] parsed_modules;
+int parsed_modules_count = 0;
+
+char* read_file_to_string(const(char)* path) {
+  void* f = fopen(path, "r");
+  if (!f) return null;
+  fseek(f, 0, 2);
+  int size = cast(int) ftell(f);
+  fseek(f, 0, 0);
+  char* buf = cast(char*) calloc(1, size + 1);
+  int read_bytes = cast(int) fread(buf, 1, size, f);
+  buf[read_bytes] = 0;
+  fclose(f);
+  return buf;
+}
+
+bool has_parsed_module(const(char)* mod_name) {
+  for (int i = 0; i < parsed_modules_count; i++) {
+    if (strcmp(parsed_modules[i], mod_name) == 0) return true;
+  }
+  return false;
+}
+
+void register_parsed_module(const(char)* mod_name) {
+  if (has_parsed_module(mod_name)) return;
+  assert(parsed_modules_count < MAX_MODULES, "parsed_modules overflow");
+  parsed_modules[parsed_modules_count++] = mod_name;
+}
+
+char* resolve_import_filepath(const(char)* mod_name) {
+  int len = cast(int) strlen(mod_name);
+  char* path = cast(char*) calloc(1, len + 5);
+  strcpy(path, mod_name);
+  for (int i = 0; i < len; i++) {
+    if (path[i] == '.') {
+      path[i] = '/';
+    }
+  }
+  strcat(path, ".d");
+  
+  void* f = fopen(path, "r");
+  if (f) {
+    fclose(f);
+    return path;
+  }
+  
+  char* src_path = cast(char*) calloc(1, len + 15);
+  strcpy(src_path, "source/");
+  strcat(src_path, path);
+  f = fopen(src_path, "r");
+  if (f) {
+    fclose(f);
+    free(path);
+    return src_path;
+  }
+  
+  free(src_path);
+  return path;
+}
+
+struct FunctionSymbol {
+  const(char)* name;
+  const(char)* unmangled_name;
+  bool is_extern_c;
+  bool is_member;
+  bool is_variadic;
+  int num_params;
+  Type return_type;
+  Type[MAX_PARAM_SIZE] params_types;
+}
+FunctionSymbol[MAX_FUNCTIONS] registered_functions;
+int registered_functions_count = 0;
+
+/**
+ * Registers a function signature.
+ */
+void register_function(const(char)* name, const(char)* unmangled_name, bool is_extern_c, bool is_member, bool is_variadic, int num_params, Type* return_type, Type* params_types) {
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].name, name) == 0) {
+      return;
+    }
+  }
+  assert(registered_functions_count < MAX_FUNCTIONS, "registered_functions overflow");
+  registered_functions[registered_functions_count].name = name;
+  registered_functions[registered_functions_count].unmangled_name = unmangled_name;
+  registered_functions[registered_functions_count].is_extern_c = is_extern_c;
+  registered_functions[registered_functions_count].is_member = is_member;
+  registered_functions[registered_functions_count].is_variadic = is_variadic;
+  registered_functions[registered_functions_count].num_params = num_params;
+  registered_functions[registered_functions_count].return_type = *return_type;
+  for (int j = 0; j < num_params; j++) {
+    registered_functions[registered_functions_count].params_types[j] = params_types[j];
+  }
+  const(char)* ret_name = return_type.name;
+  if (!ret_name) ret_name = "null";
+  printf("# DEBUG: register_function '%s' (unmangled='%s') ret='%s' ptr_depth=%d is_extern_c=%d is_member=%d\n",
+         name, unmangled_name, ret_name, return_type.ptr_depth, is_extern_c, is_member);
+  registered_functions_count++;
+}
+
+char* mangle_function_name(const(char)* base_name, Type* params_types, int num_params, bool is_extern_c) {
+  if (is_extern_c) {
+    char* name = cast(char*) calloc(1, strlen(base_name) + 1);
+    strcpy(name, base_name);
+    return name;
+  }
+  
+  int len = 4 + cast(int) strlen(base_name);
+  for (int i = 0; i < num_params; i++) {
+    len = len + 50;
+  }
+  
+  char* buf = cast(char*) calloc(1, len);
+  if (strncmp(base_name, "_D_", 3) == 0) {
+    strcpy(buf, base_name);
+  } else {
+    strcpy(buf, "_D_");
+    strcat(buf, base_name);
+  }
+  
+  for (int i = 0; i < num_params; i++) {
+    strcat(buf, "_");
+    Type* t = &params_types[i];
+    if (t.is_ref) {
+      strcat(buf, "ref");
+    }
+    for (int p = 0; p < t.ptr_depth; p++) {
+      strcat(buf, "p");
+    }
+    if (t.is_slice) {
+      strcat(buf, "s");
+    }
+    if (t.fn_type_id > 0) {
+      strcat(buf, "fn");
+    } else if (strcmp(t.name, "int") == 0) strcat(buf, "i");
+    else if (strcmp(t.name, "char") == 0) strcat(buf, "c");
+    else if (strcmp(t.name, "bool") == 0) strcat(buf, "b");
+    else if (strcmp(t.name, "void") == 0) strcat(buf, "v");
+    else if (strcmp(t.name, "float") == 0) strcat(buf, "f");
+    else if (strcmp(t.name, "double") == 0) strcat(buf, "d");
+    else {
+      strcat(buf, t.name);
+    }
+  }
+  return buf;
+}
+
+/**
+ * Finds a registered function signature by name.
+ * Returns: pointer to FunctionSymbol if found, null otherwise.
+ */
+FunctionSymbol* find_function(const(char)* name) {
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].name, name) == 0) {
+      return &registered_functions[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds a registered struct type by name.
+ * Returns: pointer to StructType if found, null otherwise.
+ */
+StructType* find_struct(const(char)* name) {
+  for (int i = 0; i < registered_structs_count; i++) {
+    if (strcmp(registered_structs[i].name, name) == 0) {
+      return &registered_structs[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds a member in a struct by name.
+ * Returns: pointer to Member if found, null otherwise.
+ */
+Member* find_member(StructType* st, const(Token)* ident) {
+  printf("# DEBUG: find_member in struct '%s' looking for '%.*s'\n", st.name, ident.len, ident.str);
+  for (int i = 0; i < st.members_count; i++) {
+    printf("# DEBUG:   checking member '%s'\n", st.members[i].name);
+    if (strlen(st.members[i].name) == ident.len && strncmp(st.members[i].name, ident.str, ident.len) == 0) {
+      printf("# DEBUG:     FOUND!\n");
+      return &st.members[i];
+    }
+  }
+  printf("# DEBUG:     NOT FOUND!\n");
+  return null;
+}
+
+struct Constant {
+  const(char)* name;
+  int val;
+}
+
+Constant[MAX_CONSTANTS] constants;
+int constants_count = 0;
+
+/**
+ * Adds a compile-time constant (enum member) to the registry.
+ */
+void add_constant(const(char)* name, int val) {
+  assert(constants_count < MAX_CONSTANTS, "constants overflow");
+  constants[constants_count].name = name;
+  constants[constants_count].val = val;
+  constants_count++;
+}
+
+/**
+ * Looks up a compile-time constant by name.
+ * Returns: true if found (value written to val), false otherwise.
+ */
+bool lookup_constant(const(Token)* ident, int* val) {
+  for (int i = 0; i < constants_count; i++) {
+    if (strlen(constants[i].name) == ident.len && strncmp(constants[i].name, ident.str, ident.len) == 0) {
+      *val = constants[i].val;
+      return true;
+    }
+  }
+  return false;
+}
+
+Token* expect_ident() {
+  Token* tok = consume_ident();
+  if (!tok) {
+    error_at(token.str, "identifier expected");
+  }
+  return tok;
+}
+
+void parse_module_decl() {
+  if (consume("module")) {
+    Token* path = expect_ident();
+    while (consume(".")) {
+      expect_ident();
+    }
+    expect(";");
+  }
+}
+
+void parse_import_decl();
+
+const(char)*[MAX_KNOWN_TYPES] known_types;
+int known_types_count = 0;
+
+/**
+ * Registers a new type name in the compiler.
+ */
+void register_type(const(char)* name) {
+  assert(known_types_count < MAX_KNOWN_TYPES, "known_types overflow");
+  known_types[known_types_count++] = name;
+}
+
+bool is_type_qualifier(const(char)* str, int len) {
+  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
+  if (len == 9 && strncmp(str, "immutable", 9) == 0) return true;
+  if (len == 5 && strncmp(str, "inout", 5) == 0) return true;
+  if (len == 6 && strncmp(str, "shared", 6) == 0) return true;
+  return false;
+}
+
+bool consume_type_qualifier() {
+  return consume("const") || consume("immutable") || consume("inout") || consume("shared");
+}
+
+bool consume_attr() {
+  if (consume("private") || consume("public") || consume("package") ||
+      consume("export") || consume("nothrow") || consume("pure")) {
+    return true;
+  }
+  if (consume("@")) {
+    Token* attr_tok = consume_ident();
+    if (!attr_tok) {
+      error_at(token.str, "attribute name expected after '@'");
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks if the given string is a registered type name.
+ */
+bool is_type_name(const(char)* str, int len) {
+  if (is_type_qualifier(str, len)) return true;
+  if (len == 6 && strncmp(str, "extern", 6) == 0) return true;
+  for (int i = 0; i < known_types_count; i++) {
+    if (strlen(known_types[i]) == len && strncmp(known_types[i], str, len) == 0) {
+      return true;
+    }
+  }
+  for (int i = 0; i < registered_aliases_count; i++) {
+    if (strlen(registered_aliases[i].alias_name) == len && strncmp(registered_aliases[i].alias_name, str, len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Initializes the built-in types.
+ */
+void init_types() {
+  known_types_count = 0;
+  register_type("int");
+  // Wasm i32 uses the same storage and arithmetic lowering for signed and
+  // unsigned word values.  Keeping the spelling preserves betterC source
+  // compatibility without inventing a distinct QBE integer type.
+  register_type("uint");
+  register_type("char");
+  register_type("wchar");
+  register_type("dchar");
+  register_type("byte");
+  register_type("ubyte");
+  register_type("short");
+  register_type("ushort");
+  register_type("long");
+  register_type("ulong");
+  register_type("bool");
+  register_type("void");
+  register_type("float");
+  register_type("double");
+  register_type("FILE");
+  register_type("size_t");
+  register_type("ptrdiff_t");
+}
+
+/**
+ * Computes the size in bytes of a D type.
+ */
+int target_pointer_size() {
+  return target_layout == TargetLayout.Wasm32 ? 4 : 8;
+}
+
+int get_type_size(Type* t) {
+  if (t.is_slice) {
+    return target_pointer_size() * 2;
+  }
+  int base_size;
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
+    base_size = target_pointer_size();
+  } else {
+    base_size = 4;
+    if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) base_size = 4;
+    else if (strcmp(t.name, "float") == 0) base_size = 4;
+    else if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) base_size = 8;
+    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
+    else if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) base_size = 2;
+    else if (strcmp(t.name, "void") == 0) base_size = 1;
+    else if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) base_size = target_pointer_size();
+    else {
+      StructType* st = find_struct(t.name);
+      if (st) {
+        base_size = st.size;
+      }
+    }
+  }
+  if (t.array_dims > 0) {
+    int total_size = base_size;
+    for (int i = 0; i < t.array_dims; i++) {
+      total_size = total_size * t.array_sizes[i];
+    }
+    return total_size;
+  }
+  return base_size;
+}
+
+/**
+ * Computes the alignment requirement in bytes of a D type.
+ */
+int get_type_alignment(Type* t) {
+  if (t.is_slice) return target_pointer_size();
+  if (t.ptr_depth > 0 || t.fn_type_id > 0) return target_pointer_size();
+  if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 4;
+  if (strcmp(t.name, "float") == 0) return 4;
+  if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return 8;
+  if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) return target_pointer_size();
+  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
+  if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) return 2;
+  StructType* st = find_struct(t.name);
+  if (st) {
+    return st.alignment;
+  }
+  return 4;
+}
+
+TypeAlias* find_alias(const(char)* name) {
+  for (int i = 0; i < registered_aliases_count; i++) {
+    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
+      return &registered_aliases[i];
+    }
+  }
+  return null;
+}
+
+void register_alias(const(char)* name, Type* target) {
+  for (int i = 0; i < registered_aliases_count; i++) {
+    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
+      error("duplicate alias definition");
+    }
+  }
+  assert(registered_aliases_count < MAX_ALIASES, "registered_aliases overflow");
+  registered_aliases[registered_aliases_count].alias_name = name;
+  registered_aliases[registered_aliases_count].target_type = *target;
+  registered_aliases_count++;
+}
+
+unittest {
+  init_types();
+  Type t;
+  t.name = "int";
+  t.ptr_depth = 0;
+  t.array_dims = 0;
+  t.is_slice = false;
+  t.is_ref = false;
+  t.fn_type_id = 0;
+  assert(get_type_size(&t) == 4);
+  assert(get_type_alignment(&t) == 4);
+
+  t.ptr_depth = 1;
+  assert(get_type_size(&t) == target_pointer_size());
+
+  t.ptr_depth = 0;
+  t.is_slice = true;
+  assert(get_type_size(&t) == target_pointer_size() * 2);
+
+  t.is_slice = false;
+  t.array_dims = 2;
+  t.array_sizes[0] = 3;
+  t.array_sizes[1] = 4;
+  assert(get_type_size(&t) == 48);
+}

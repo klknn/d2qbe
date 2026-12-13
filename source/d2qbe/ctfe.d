@@ -3,6 +3,7 @@ module d2qbe.ctfe;
 import d2qbe.c_declarations;
 import d2qbe.config;
 import d2qbe.ctfe_mem;
+import d2qbe.ast;
 import d2qbe.parse;
 import d2qbe.tokenize;
 
