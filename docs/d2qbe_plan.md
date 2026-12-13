@@ -190,10 +190,10 @@ These standard D `betterC` features are currently not implemented in `d2qbe`.
 * **Description**: Passing parameters by reference and defining variables that alias existing memory locations.
 * **Proposed Implementation**: Lower `ref` parameters to pointer types (e.g. `T*`) under the hood, and rewrite accesses to `ref` variables in the code generator to implicitly dereference them (e.g. rewriting `NK_lvar` occurrences to `NK_deref`).
 
-### 9.4 Uniform Function Call Syntax (UFCS)
+### 9.4 Uniform Function Call Syntax (UFCS) (Completed)
 * **Syntax**: `value.process()` calling `process(value)`
 * **Description**: Universal calling conventions for free-standing functions.
-* **Proposed Implementation**: Update function call parser to fallback to resolving `a.func(b)` as `func(a, b)` if no member function is found.
+* **Implementation**: Resolved `a.func(b)` (and optional-parens `a.func`) in `codegen.d` by checking built-in properties (`.sizeof`, `.init`, `.alignof`, `.length`, `.ptr`) and struct member functions first, then falling back to overloaded free-standing functions `func(a, b)` for scalars, pointers, structs (by value and `ref`), and slices. Updated `tokenize.d` so integer literal receivers (e.g. `5.add(2)`) tokenize cleanly, and updated `get_expr_type`/`infer_type` for chained UFCS calls and `auto` inference.
 
 ### 9.5 Range-Based `foreach` Iteration
 * **Syntax**: `foreach (elem; range_struct)` calling `.empty`, `.front`, and `.popFront()`

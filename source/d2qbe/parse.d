@@ -3150,4 +3150,26 @@ unittest {
   assert(ca.rhs.lhs.kind == NodeKind.NK_lvar);
   assert(strncmp(ca.rhs.lhs.ident.str, "x", 1) == 0);
   assert(ca.rhs.rhs.kind == NodeKind.NK_num && ca.rhs.rhs.val == 42);
+
+  // Test UFCS parsing: x.add(2) and chained x.inc().dbl()
+  user_input = cast(char*) "x.add(2);";
+  token = tokenize(user_input);
+  Node* ufcs1 = stmt();
+  assert(ufcs1 != null && ufcs1.kind == NodeKind.NK_funcall);
+  assert(ufcs1.lhs != null && ufcs1.lhs.kind == NodeKind.NK_dot);
+  assert(ufcs1.lhs.lhs != null && ufcs1.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs1.lhs.ident.str, "add", 3) == 0);
+  assert(ufcs1.args.value != null && ufcs1.args.value.kind == NodeKind.NK_num && ufcs1.args.value.val == 2);
+
+  user_input = cast(char*) "x.inc().dbl();";
+  token = tokenize(user_input);
+  Node* ufcs2 = stmt();
+  assert(ufcs2 != null && ufcs2.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs != null && ufcs2.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.ident.str, "dbl", 3) == 0);
+  assert(ufcs2.lhs.lhs != null && ufcs2.lhs.lhs.kind == NodeKind.NK_funcall);
+  assert(ufcs2.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.ident.str, "inc", 3) == 0);
+  assert(ufcs2.lhs.lhs.lhs.lhs != null && ufcs2.lhs.lhs.lhs.lhs.kind == NodeKind.NK_lvar);
+  assert(strncmp(ufcs2.lhs.lhs.lhs.lhs.ident.str, "x", 1) == 0);
 }
