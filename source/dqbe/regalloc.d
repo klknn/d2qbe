@@ -252,10 +252,7 @@ const(char)* get_allocated_register_impl(const char* name, char type) {
 }
 
 const(char)* get_allocated_register(const char* name, char type) {
-  const(char)* ret = get_allocated_register_impl(name, type);
-  import core.stdc.stdio : fprintf, stderr;
-  fprintf(stderr, "DEBUG_GET_REG_ENTRY: name=%s, ret=%s\n", name ? name : "null", ret ? ret : "null");
-  return ret;
+  return get_allocated_register_impl(name, type);
 }
 
 void insert_instruction(FunctionDef* fn, int idx, Instruction* inst) {
@@ -440,6 +437,7 @@ void compute_block_use_def(FunctionDef* fn, BasicBlock* b) {
     
     if (inst.kind == InstKind.IK_assign) {
       if (strcmp(inst.op, "call") == 0) {
+        mark_use(fn, b, inst.arg1, 'l');
         for (int j = 0; j < inst.call_args_count; j++) {
           mark_use(fn, b, inst.call_args[j].name, inst.call_args[j].type);
         }
@@ -456,6 +454,7 @@ void compute_block_use_def(FunctionDef* fn, BasicBlock* b) {
     } else if (inst.kind == InstKind.IK_ret) {
       mark_use_no_type(fn, b, inst.arg1);
     } else if (inst.kind == InstKind.IK_call) {
+      mark_use(fn, b, inst.arg1, 'l');
       for (int j = 0; j < inst.call_args_count; j++) {
         mark_use(fn, b, inst.call_args[j].name, inst.call_args[j].type);
       }
@@ -539,6 +538,7 @@ void build_live_intervals(FunctionDef* fn) {
     if (inst.kind == InstKind.IK_assign) {
       update_range(inst.dest, i);
       if (strcmp(inst.op, "call") == 0) {
+        update_range(inst.arg1, i);
         for (int j = 0; j < inst.call_args_count; j++) {
           update_range(inst.call_args[j].name, i);
         }
@@ -554,6 +554,7 @@ void build_live_intervals(FunctionDef* fn) {
     } else if (inst.kind == InstKind.IK_ret) {
       update_range(inst.arg1, i);
     } else if (inst.kind == InstKind.IK_call) {
+      update_range(inst.arg1, i);
       for (int j = 0; j < inst.call_args_count; j++) {
         update_range(inst.call_args[j].name, i);
       }
@@ -731,14 +732,6 @@ void perform_register_allocation(FunctionDef* fn) {
   run_liveness_analysis(fn);
   build_live_intervals(fn);
   linear_scan_reg_alloc(fn);
-  
-  import core.stdc.stdio : fprintf, stderr;
-  if (strstr(fn.name, "main") != null) {
-    for (int i = 0; i < temps_count; i++) {
-      fprintf(stderr, "DEBUG_REG: Temp %s: start=%d, end=%d, reg=%d\n", temps[i].name, temps[i].start_point, temps[i].end_point, temps[i].assigned_reg);
-    }
-  }
-
   sync_spill_offsets();
   free(blocks);
 }
@@ -774,6 +767,24 @@ unittest {
   assert(strcmp(get_allocated_register("%t1", 'd'), "d19") == 0);
 
   temps_count = original_temps_count;
+  target_arch = original_arch;
+  init_regalloc();
+}
+
+unittest {
+  TargetArch original_arch = target_arch;
+  target_arch = TargetArch.X86_64;
+  init_regalloc();
+
+  char* input = cast(char*) "\n    export function w $caller(l %fp, w %x) {\n    @start\n      %r =w call %fp(w %x)\n      ret %r\n    }\n  ";
+  token = tokenize(input);
+  parse_program();
+  perform_register_allocation(&program_functions[0]);
+
+  int fp_idx = get_temp_idx_no_type("%fp");
+  assert(fp_idx != -1);
+  assert(temps[fp_idx].end_point >= 1);
+
   target_arch = original_arch;
   init_regalloc();
 }

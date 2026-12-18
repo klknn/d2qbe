@@ -22,11 +22,6 @@ version(Windows) {
   __gshared int target_os = TARGET_OS_SYSV;
 }
 
-enum TargetArch {
-  X86_64,
-  ARM64
-}
-
 version(AArch64) {
   __gshared TargetArch target_arch = TargetArch.ARM64;
 } else version(ARM) {
@@ -137,9 +132,6 @@ void emit_epilogue(FILE* f) {
 int get_temp_offset(const char* name) {
   for (int i = 0; i < temp_offsets_count; i++) {
     if (strcmp(temp_offsets[i].name, name) == 0) {
-      if (current_fn_name && strcmp(current_fn_name, "parse_function") == 0) {
-        fprintf(get_stderr(), "MATCH: %s -> %d\n", name, temp_offsets[i].offset);
-      }
       return temp_offsets[i].offset;
     }
   }
@@ -148,10 +140,6 @@ int get_temp_offset(const char* name) {
   stack_offset_counter = stack_offset_counter + 8; // 8 bytes for every temporary
   if (prepass_done) {
     fprintf(get_stderr(), "WARNING_LATE_ALLOC: fn=%s, name=%s -> %d\n", current_fn_name ? current_fn_name : "null", name, stack_offset_counter);
-  }
-  
-  if (current_fn_name && strcmp(current_fn_name, "parse_function") == 0) {
-    fprintf(get_stderr(), "MAP: %s -> %d (count=%d)\n", name, stack_offset_counter, temp_offsets_count);
   }
   
   assert(temp_offsets_count < 10000);
@@ -260,10 +248,7 @@ void load_binary_args(const char* arg1, const char* arg2, const char* reg1, cons
 }
 
 void load_arg(const char* arg, const char* reg, int type, FILE* f) {
-  import core.stdc.stdio : fprintf, stderr;
-  fprintf(stderr, "DEBUG_LOAD_ARG_ENTRY: arg=%s, reg=%s\n", arg ? arg : "null", reg ? reg : "null");
   if (arg[0] == '%') {
-    fprintf(stderr, "DEBUG_CALL_GET_REG: calling get_allocated_register for %s\n", arg);
     const(char)* alloc_reg = get_allocated_register(arg, cast(char) type);
     if (alloc_reg) {
       if (is_same_phys_reg(alloc_reg, reg)) {
@@ -399,7 +384,15 @@ void load_arg(const char* arg, const char* reg, int type, FILE* f) {
     } else {
       // Raw integer literal
       if (target_arch == TargetArch.ARM64) {
-        fprintf(f, "  mov %s, #%s\n", reg, arg);
+        if (type == 's') {
+          fprintf(f, "  ldr w17, =%s\n", arg);
+          fprintf(f, "  fmov %s, w17\n", reg);
+        } else if (type == 'd') {
+          fprintf(f, "  ldr x17, =%s\n", arg);
+          fprintf(f, "  fmov %s, x17\n", reg);
+        } else {
+          fprintf(f, "  ldr %s, =%s\n", reg, arg);
+        }
       } else {
         if (type == 'w') {
           fprintf(f, "  movl $%s, %s\n", arg, reg);
@@ -715,6 +708,10 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         load_arg(inst.arg1, "w9", 'w', f);
         load_arg(inst.arg2, "x10", 'l', f);
         fprintf(f, "  strb w9, [x10]\n");
+      } else if (type == 'h') {
+        load_arg(inst.arg1, "w9", 'w', f);
+        load_arg(inst.arg2, "x10", 'l', f);
+        fprintf(f, "  strh w9, [x10]\n");
       } else if (type == 'w') {
         load_arg(inst.arg1, "w9", 'w', f);
         load_arg(inst.arg2, "x10", 'l', f);
@@ -737,6 +734,10 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         load_arg(inst.arg1, "%edx", 'w', f);
         load_arg(inst.arg2, "%rax", 'l', f);
         fprintf(f, "  movb %%dl, (%%rax)\n");
+      } else if (type == 'h') {
+        load_arg(inst.arg1, "%edx", 'w', f);
+        load_arg(inst.arg2, "%rax", 'l', f);
+        fprintf(f, "  movw %%dx, (%%rax)\n");
       } else if (type == 'w') {
         load_arg(inst.arg1, "%edx", 'w', f);
         load_arg(inst.arg2, "%rax", 'l', f);
@@ -764,12 +765,18 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
     reserve_outgoing_stack(call_stack_size, f);
     setup_call_args(inst, f);
     if (target_arch == TargetArch.ARM64) {
-      if (target_apple) {
+      if (inst.arg1[0] == '%') {
+        load_arg(inst.arg1, "x17", 'l', f);
+        fprintf(f, "  blr x17\n");
+      } else if (target_apple) {
         fprintf(f, "  bl _%s\n", inst.arg1 + 1);
       } else {
         fprintf(f, "  bl %s\n", inst.arg1 + 1);
       }
     } else {
+      if (inst.arg1[0] == '%') {
+        load_arg(inst.arg1, "%r11", 'l', f);
+      }
       if (target_os == TARGET_OS_SYSV) {
         int float_arg_count = 0;
         for (int i = 0; i < inst.call_args_count; i++) {
@@ -777,7 +784,9 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         }
         fprintf(f, "  movb $%d, %%al\n", float_arg_count);
       }
-      if (target_apple) {
+      if (inst.arg1[0] == '%') {
+        fprintf(f, "  call *%%r11\n");
+      } else if (target_apple) {
         fprintf(f, "  call _%s\n", inst.arg1 + 1);
       } else {
         fprintf(f, "  call %s\n", inst.arg1 + 1);
@@ -832,25 +841,181 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
       if (target_arch == TargetArch.ARM64) {
         load_arg(inst.arg1, "w9", 'w', f);
         fprintf(f, "  sxtw x9, w9\n");
+        invalidate_cache("x9");
         store_reg(inst.dest, "x9", 'l', f);
       } else {
         load_arg(inst.arg1, "%eax", 'w', f);
         fprintf(f, "  movslq %%eax, %%rax\n");
+        invalidate_cache("%rax");
         store_reg(inst.dest, "%rax", 'l', f);
+      }
+      return;
+    }
+
+    if (strcmp(inst.op, "extuw") == 0) {
+      if (target_arch == TargetArch.ARM64) {
+        load_arg(inst.arg1, "w9", 'w', f);
+        fprintf(f, "  mov w9, w9\n");
+        invalidate_cache("x9");
+        store_reg(inst.dest, "x9", 'l', f);
+      } else {
+        load_arg(inst.arg1, "%eax", 'w', f);
+        fprintf(f, "  movl %%eax, %%eax\n");
+        invalidate_cache("%rax");
+        store_reg(inst.dest, "%rax", 'l', f);
+      }
+      return;
+    }
+
+    if (strcmp(inst.op, "extsb") == 0) {
+      if (target_arch == TargetArch.ARM64) {
+        load_arg(inst.arg1, "w9", 'w', f);
+        if (inst.dest_type == 'l') {
+          fprintf(f, "  sxtb x9, w9\n");
+          invalidate_cache("x9");
+          store_reg(inst.dest, "x9", 'l', f);
+        } else {
+          fprintf(f, "  sxtb w9, w9\n");
+          invalidate_cache("w9");
+          store_reg(inst.dest, "w9", 'w', f);
+        }
+      } else {
+        load_arg(inst.arg1, "%eax", 'w', f);
+        if (inst.dest_type == 'l') {
+          fprintf(f, "  movsbq %%al, %%rax\n");
+          invalidate_cache("%rax");
+          store_reg(inst.dest, "%rax", 'l', f);
+        } else {
+          fprintf(f, "  movsbl %%al, %%eax\n");
+          invalidate_cache("%eax");
+          store_reg(inst.dest, "%eax", 'w', f);
+        }
+      }
+      return;
+    }
+
+    if (strcmp(inst.op, "extub") == 0) {
+      if (target_arch == TargetArch.ARM64) {
+        load_arg(inst.arg1, "w9", 'w', f);
+        fprintf(f, "  uxtb w9, w9\n");
+        invalidate_cache("x9");
+        if (inst.dest_type == 'l') {
+          store_reg(inst.dest, "x9", 'l', f);
+        } else {
+          store_reg(inst.dest, "w9", 'w', f);
+        }
+      } else {
+        load_arg(inst.arg1, "%eax", 'w', f);
+        fprintf(f, "  movzbl %%al, %%eax\n");
+        invalidate_cache("%rax");
+        if (inst.dest_type == 'l') {
+          store_reg(inst.dest, "%rax", 'l', f);
+        } else {
+          store_reg(inst.dest, "%eax", 'w', f);
+        }
+      }
+      return;
+    }
+
+    if (strcmp(inst.op, "extsh") == 0) {
+      if (target_arch == TargetArch.ARM64) {
+        load_arg(inst.arg1, "w9", 'w', f);
+        if (inst.dest_type == 'l') {
+          fprintf(f, "  sxth x9, w9\n");
+          invalidate_cache("x9");
+          store_reg(inst.dest, "x9", 'l', f);
+        } else {
+          fprintf(f, "  sxth w9, w9\n");
+          invalidate_cache("w9");
+          store_reg(inst.dest, "w9", 'w', f);
+        }
+      } else {
+        load_arg(inst.arg1, "%eax", 'w', f);
+        if (inst.dest_type == 'l') {
+          fprintf(f, "  movswq %%ax, %%rax\n");
+          invalidate_cache("%rax");
+          store_reg(inst.dest, "%rax", 'l', f);
+        } else {
+          fprintf(f, "  movswl %%ax, %%eax\n");
+          invalidate_cache("%eax");
+          store_reg(inst.dest, "%eax", 'w', f);
+        }
+      }
+      return;
+    }
+
+    if (strcmp(inst.op, "extuh") == 0) {
+      if (target_arch == TargetArch.ARM64) {
+        load_arg(inst.arg1, "w9", 'w', f);
+        fprintf(f, "  uxth w9, w9\n");
+        invalidate_cache("x9");
+        if (inst.dest_type == 'l') {
+          store_reg(inst.dest, "x9", 'l', f);
+        } else {
+          store_reg(inst.dest, "w9", 'w', f);
+        }
+      } else {
+        load_arg(inst.arg1, "%eax", 'w', f);
+        fprintf(f, "  movzwl %%ax, %%eax\n");
+        invalidate_cache("%rax");
+        if (inst.dest_type == 'l') {
+          store_reg(inst.dest, "%rax", 'l', f);
+        } else {
+          store_reg(inst.dest, "%eax", 'w', f);
+        }
       }
       return;
     }
     
     if (strncmp(inst.op, "load", 4) == 0) {
-      // loadw, loadub, loadl, loads, loadd
+      // loadw, loadsw, loaduw, loadsb, loadub, loadsh, loaduh, loadl, loads, loadd
       if (target_arch == TargetArch.ARM64) {
         load_arg(inst.arg1, "x9", 'l', f);
-        if (strcmp(inst.op, "loadub") == 0) {
+        if (strcmp(inst.op, "loadsb") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  ldrsb x10, [x9]\n");
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            fprintf(f, "  ldrsb w10, [x9]\n");
+            store_reg(inst.dest, "w10", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadub") == 0) {
           fprintf(f, "  ldrb w10, [x9]\n");
-          store_reg(inst.dest, "w10", 'w', f);
-        } else if (strcmp(inst.op, "loadw") == 0) {
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            store_reg(inst.dest, "w10", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadsh") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  ldrsh x10, [x9]\n");
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            fprintf(f, "  ldrsh w10, [x9]\n");
+            store_reg(inst.dest, "w10", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loaduh") == 0) {
+          fprintf(f, "  ldrh w10, [x9]\n");
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            store_reg(inst.dest, "w10", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadsw") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  ldrsw x10, [x9]\n");
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            fprintf(f, "  ldr w10, [x9]\n");
+            store_reg(inst.dest, "w10", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loaduw") == 0 || strcmp(inst.op, "loadw") == 0) {
           fprintf(f, "  ldr w10, [x9]\n");
-          store_reg(inst.dest, "w10", 'w', f);
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "x10", 'l', f);
+          } else {
+            store_reg(inst.dest, "w10", 'w', f);
+          }
         } else if (strcmp(inst.op, "loadl") == 0) {
           fprintf(f, "  ldr x10, [x9]\n");
           store_reg(inst.dest, "x10", 'l', f);
@@ -863,14 +1028,63 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         }
       } else {
         load_arg(inst.arg1, "%rax", 'l', f);
-        if (strcmp(inst.op, "loadub") == 0) {
+        if (strcmp(inst.op, "loadsb") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  movsbq (%%rax), %%rax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            fprintf(f, "  movsbl (%%rax), %%eax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadub") == 0) {
           fprintf(f, "  movzbl (%%rax), %%eax\n");
-          store_reg(inst.dest, "%eax", 'w', f);
-        } else if (strcmp(inst.op, "loadw") == 0) {
+          invalidate_cache("%rax");
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadsh") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  movswq (%%rax), %%rax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            fprintf(f, "  movswl (%%rax), %%eax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loaduh") == 0) {
+          fprintf(f, "  movzwl (%%rax), %%eax\n");
+          invalidate_cache("%rax");
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loadsw") == 0) {
+          if (inst.dest_type == 'l') {
+            fprintf(f, "  movslq (%%rax), %%rax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            fprintf(f, "  movl (%%rax), %%eax\n");
+            invalidate_cache("%rax");
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
+        } else if (strcmp(inst.op, "loaduw") == 0 || strcmp(inst.op, "loadw") == 0) {
           fprintf(f, "  movl (%%rax), %%eax\n");
-          store_reg(inst.dest, "%eax", 'w', f);
+          invalidate_cache("%rax");
+          if (inst.dest_type == 'l') {
+            store_reg(inst.dest, "%rax", 'l', f);
+          } else {
+            store_reg(inst.dest, "%eax", 'w', f);
+          }
         } else if (strcmp(inst.op, "loadl") == 0) {
           fprintf(f, "  movq (%%rax), %%rax\n");
+          invalidate_cache("%rax");
           store_reg(inst.dest, "%rax", 'l', f);
         } else if (strcmp(inst.op, "loads") == 0) {
           fprintf(f, "  movss (%%rax), %%xmm0\n");
@@ -1028,12 +1242,18 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
       reserve_outgoing_stack(call_stack_size, f);
       setup_call_args(inst, f);
       if (target_arch == TargetArch.ARM64) {
-        if (target_apple) {
+        if (inst.arg1[0] == '%') {
+          load_arg(inst.arg1, "x17", 'l', f);
+          fprintf(f, "  blr x17\n");
+        } else if (target_apple) {
           fprintf(f, "  bl _%s\n", inst.arg1 + 1);
         } else {
           fprintf(f, "  bl %s\n", inst.arg1 + 1);
         }
       } else {
+        if (inst.arg1[0] == '%') {
+          load_arg(inst.arg1, "%r11", 'l', f);
+        }
         if (target_os == TARGET_OS_SYSV) {
           int float_arg_count = 0;
           for (int i = 0; i < inst.call_args_count; i++) {
@@ -1041,7 +1261,9 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
           }
           fprintf(f, "  movb $%d, %%al\n", float_arg_count);
         }
-        if (target_apple) {
+        if (inst.arg1[0] == '%') {
+          fprintf(f, "  call *%%r11\n");
+        } else if (target_apple) {
           fprintf(f, "  call _%s\n", inst.arg1 + 1);
         } else {
           fprintf(f, "  call %s\n", inst.arg1 + 1);
@@ -1076,7 +1298,8 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
     // Arithmetic & comparison operations
     if (strcmp(inst.op, "add") == 0 || strcmp(inst.op, "sub") == 0 ||
         strcmp(inst.op, "mul") == 0 || strcmp(inst.op, "div") == 0 ||
-        strcmp(inst.op, "rem") == 0 || strcmp(inst.op, "and") == 0 ||
+        strcmp(inst.op, "udiv") == 0 || strcmp(inst.op, "rem") == 0 ||
+        strcmp(inst.op, "urem") == 0 || strcmp(inst.op, "and") == 0 ||
         strcmp(inst.op, "or") == 0 || strcmp(inst.op, "xor") == 0 ||
         strcmp(inst.op, "shl") == 0 || strcmp(inst.op, "sar") == 0 ||
         strcmp(inst.op, "shr") == 0) {
@@ -1091,8 +1314,13 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
             fprintf(f, "  mul w9, w9, w10\n");
           } else if (strcmp(inst.op, "div") == 0) {
             fprintf(f, "  sdiv w9, w9, w10\n");
+          } else if (strcmp(inst.op, "udiv") == 0) {
+            fprintf(f, "  udiv w9, w9, w10\n");
           } else if (strcmp(inst.op, "rem") == 0) {
             fprintf(f, "  sdiv w11, w9, w10\n");
+            fprintf(f, "  msub w9, w11, w10, w9\n");
+          } else if (strcmp(inst.op, "urem") == 0) {
+            fprintf(f, "  udiv w11, w9, w10\n");
             fprintf(f, "  msub w9, w11, w10, w9\n");
           } else if (strcmp(inst.op, "and") == 0) {
             fprintf(f, "  and w9, w9, w10\n");
@@ -1121,10 +1349,19 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
             invalidate_cache("%edx");
             fprintf(f, "  cltd\n");
             fprintf(f, "  idivl %%ecx\n");
+          } else if (strcmp(inst.op, "udiv") == 0) {
+            invalidate_cache("%edx");
+            fprintf(f, "  xorl %%edx, %%edx\n");
+            fprintf(f, "  divl %%ecx\n");
           } else if (strcmp(inst.op, "rem") == 0) {
             invalidate_cache("%edx");
             fprintf(f, "  cltd\n");
             fprintf(f, "  idivl %%ecx\n");
+            fprintf(f, "  movl %%edx, %%eax\n");
+          } else if (strcmp(inst.op, "urem") == 0) {
+            invalidate_cache("%edx");
+            fprintf(f, "  xorl %%edx, %%edx\n");
+            fprintf(f, "  divl %%ecx\n");
             fprintf(f, "  movl %%edx, %%eax\n");
           } else if (strcmp(inst.op, "and") == 0) {
             fprintf(f, "  andl %%ecx, %%eax\n");
@@ -1152,8 +1389,13 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
             fprintf(f, "  mul x9, x9, x10\n");
           } else if (strcmp(inst.op, "div") == 0) {
             fprintf(f, "  sdiv x9, x9, x10\n");
+          } else if (strcmp(inst.op, "udiv") == 0) {
+            fprintf(f, "  udiv x9, x9, x10\n");
           } else if (strcmp(inst.op, "rem") == 0) {
             fprintf(f, "  sdiv x11, x9, x10\n");
+            fprintf(f, "  msub x9, x11, x10, x9\n");
+          } else if (strcmp(inst.op, "urem") == 0) {
+            fprintf(f, "  udiv x11, x9, x10\n");
             fprintf(f, "  msub x9, x11, x10, x9\n");
           } else if (strcmp(inst.op, "and") == 0) {
             fprintf(f, "  and x9, x9, x10\n");
@@ -1182,10 +1424,19 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
             invalidate_cache("%rdx");
             fprintf(f, "  cqto\n");
             fprintf(f, "  idivq %%rcx\n");
+          } else if (strcmp(inst.op, "udiv") == 0) {
+            invalidate_cache("%rdx");
+            fprintf(f, "  xorl %%edx, %%edx\n");
+            fprintf(f, "  divq %%rcx\n");
           } else if (strcmp(inst.op, "rem") == 0) {
             invalidate_cache("%rdx");
             fprintf(f, "  cqto\n");
             fprintf(f, "  idivq %%rcx\n");
+            fprintf(f, "  movq %%rdx, %%rax\n");
+          } else if (strcmp(inst.op, "urem") == 0) {
+            invalidate_cache("%rdx");
+            fprintf(f, "  xorl %%edx, %%edx\n");
+            fprintf(f, "  divq %%rcx\n");
             fprintf(f, "  movq %%rdx, %%rax\n");
           } else if (strcmp(inst.op, "and") == 0) {
             fprintf(f, "  andq %%rcx, %%rax\n");
@@ -1260,11 +1511,11 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
       return;
     }
     
-    // Integer comparisons (ceqw, ceql, cnew, cnel, csltw, csltl, cslew, cslel, csgtw, csgtl, csgew, csgel)
+    // Integer comparisons (ceqw, ceql, cnew, cnel, cs/cu lt/le/gt/ge w/l)
     int op_len = cast(int) strlen(inst.op);
     char type = inst.op[op_len - 1]; // 'w', 'l', 's', 'd'
     
-    if (inst.op[0] == 'c' && (type == 'w' || type == 'l') && (inst.op[1] == 'e' || inst.op[1] == 'n' || inst.op[1] == 's')) {
+    if (inst.op[0] == 'c' && (type == 'w' || type == 'l') && (inst.op[1] == 'e' || inst.op[1] == 'n' || inst.op[1] == 's' || inst.op[1] == 'u')) {
       const(char)* set_op = null;
       if (strncmp(inst.op, "ceq", 3) == 0) set_op = "sete";
       else if (strncmp(inst.op, "cne", 3) == 0) set_op = "setne";
@@ -1272,6 +1523,10 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
       else if (strncmp(inst.op, "csle", 4) == 0) set_op = "setle";
       else if (strncmp(inst.op, "csgt", 4) == 0) set_op = "setg";
       else if (strncmp(inst.op, "csge", 4) == 0) set_op = "setge";
+      else if (strncmp(inst.op, "cult", 4) == 0) set_op = "setb";
+      else if (strncmp(inst.op, "cule", 4) == 0) set_op = "setbe";
+      else if (strncmp(inst.op, "cugt", 4) == 0) set_op = "seta";
+      else if (strncmp(inst.op, "cuge", 4) == 0) set_op = "setae";
       
       if (set_op) {
         if (target_arch == TargetArch.ARM64) {
@@ -1282,6 +1537,10 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
           else if (strcmp(set_op, "setle") == 0) arm_cond = "le";
           else if (strcmp(set_op, "setg") == 0) arm_cond = "gt";
           else if (strcmp(set_op, "setge") == 0) arm_cond = "ge";
+          else if (strcmp(set_op, "setb") == 0) arm_cond = "lo";
+          else if (strcmp(set_op, "setbe") == 0) arm_cond = "ls";
+          else if (strcmp(set_op, "seta") == 0) arm_cond = "hi";
+          else if (strcmp(set_op, "setae") == 0) arm_cond = "hs";
           
           if (type == 'l') {
             load_binary_args(inst.arg1, inst.arg2, "x9", "x10", 'l', f);
@@ -1493,6 +1752,7 @@ void gen_function(FunctionDef* fn, FILE* f) {
 }
 
 void gen_data(DataDef* def, FILE* f) {
+  fprintf(f, ".p2align 3\n");
   if (target_apple) {
     fprintf(f, ".globl _%s\n", def.name + 1);
     fprintf(f, "_%s:\n", def.name + 1);
@@ -1508,6 +1768,8 @@ void gen_data(DataDef* def, FILE* f) {
       } else {
         fprintf(f, "  .byte %s\n", item.val_str);
       }
+    } else if (item.type == 'h') {
+      fprintf(f, "  .short %s\n", item.val_str);
     } else if (item.type == 'w') {
       fprintf(f, "  .long %s\n", item.val_str);
     } else if (item.type == 'l') {
@@ -1660,4 +1922,76 @@ unittest {
   assert(get_param_reg(9, 'w', 8, 1) == null); // Stack argument (spilled)
 
   target_arch = original_arch;
+}
+
+unittest {
+  TargetArch original_arch = target_arch;
+  bool original_apple = target_apple;
+
+  char* input = cast(char*) "\n    data $hs = { h -12 }\n    export function w $ops(l %p, l %fp, w %a, w %b) {\n    @start\n      storeh %a, %p\n      %v1 =w loadsh %p\n      %v2 =w loaduh %p\n      %v3 =w loadsb %p\n      %e1 =w extub %v1\n      %e2 =w extsb %v2\n      %e3 =w extsh %v3\n      %e4 =w extuh %e1\n      %e5 =l extuw %e4\n      %q =w udiv %a, %b\n      %r =w urem %q, %b\n      %c =w cultw %r, %b\n      %res =w call %fp(w %c)\n      ret %res\n    }\n  ";
+
+  // Verify X86_64 emission
+  target_arch = TargetArch.X86_64;
+  target_apple = false;
+  init_regalloc();
+  token = tokenize(input);
+  parse_program();
+  FILE* f = fopen("tmp_test_ops_x64.s", "w");
+  assert(f != null);
+  gen_program(f);
+  fclose(f);
+
+  f = fopen("tmp_test_ops_x64.s", "r");
+  assert(f != null);
+  char[256] line;
+  bool has_short = false;
+  bool has_movw = false;
+  bool has_movswl = false;
+  bool has_divl = false;
+  bool has_setb = false;
+  bool has_icall = false;
+  while (fgets(&line[0], 256, f)) {
+    if (strstr(&line[0], ".short -12")) has_short = true;
+    if (strstr(&line[0], "movw %dx")) has_movw = true;
+    if (strstr(&line[0], "movswl")) has_movswl = true;
+    if (strstr(&line[0], "divl %ecx")) has_divl = true;
+    if (strstr(&line[0], "setb %al")) has_setb = true;
+    if (strstr(&line[0], "call *%r11")) has_icall = true;
+  }
+  fclose(f);
+  remove("tmp_test_ops_x64.s");
+  assert(has_short && has_movw && has_movswl && has_divl && has_setb && has_icall);
+
+  // Verify ARM64 emission
+  target_arch = TargetArch.ARM64;
+  target_apple = true;
+  init_regalloc();
+  token = tokenize(input);
+  parse_program();
+  f = fopen("tmp_test_ops_arm64.s", "w");
+  assert(f != null);
+  gen_program(f);
+  fclose(f);
+
+  f = fopen("tmp_test_ops_arm64.s", "r");
+  assert(f != null);
+  bool arm_strh = false;
+  bool arm_ldrsh = false;
+  bool arm_udiv = false;
+  bool arm_cset_lo = false;
+  bool arm_blr = false;
+  while (fgets(&line[0], 256, f)) {
+    if (strstr(&line[0], "strh w9")) arm_strh = true;
+    if (strstr(&line[0], "ldrsh w10")) arm_ldrsh = true;
+    if (strstr(&line[0], "udiv w9")) arm_udiv = true;
+    if (strstr(&line[0], "cset w9, lo")) arm_cset_lo = true;
+    if (strstr(&line[0], "blr x17")) arm_blr = true;
+  }
+  fclose(f);
+  remove("tmp_test_ops_arm64.s");
+  assert(arm_strh && arm_ldrsh && arm_udiv && arm_cset_lo && arm_blr);
+
+  target_arch = original_arch;
+  target_apple = original_apple;
+  init_regalloc();
 }

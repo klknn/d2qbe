@@ -2289,8 +2289,10 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
 void widen_funcall_args(FunctionSymbol* fs, int* args_vars, int n_arg) {
   if (!fs) return;
   for (int i = 0; i < n_arg && i < fs.num_params; ++i) {
-    if (!fs.params_types[i].is_ref && !fs.params_types[i].is_slice) {
-      char expected_c = qbe_type_for_type(&fs.params_types[i]);
+    Type* pt = &fs.params_types[i];
+    bool is_agg = pt.is_slice || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null);
+    if (!pt.is_ref && !is_agg) {
+      char expected_c = qbe_type_for_type(pt);
       char actual_c = get_reg_type(args_vars[i]);
       if (expected_c == 'l' && actual_c == 'w') {
         int ext_res = next_reg();
@@ -2305,6 +2307,27 @@ void widen_funcall_args(FunctionSymbol* fs, int* args_vars, int n_arg) {
       }
     }
   }
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "struct WidenBox { int x; }";
+  token = tokenize(user_input);
+  program();
+
+  FunctionSymbol fs;
+  fs.num_params = 1;
+  fs.params_types[0].name = "WidenBox";
+  fs.params_types[0].ptr_depth = 0;
+  fs.params_types[0].is_ref = false;
+  fs.params_types[0].is_slice = false;
+
+  int[1] args;
+  args[0] = 7;
+  set_reg_type(7, 'l');
+  widen_funcall_args(&fs, &args[0], 1);
+  assert(args[0] == 7);
+  assert(get_reg_type(args[0]) == 'l');
 }
 
 int emit_direct_funcall(FunctionSymbol* fs, char* mangled_func_name, int mangled_func_len, int* args_vars, int n_arg, bool deref_ref_ret) {

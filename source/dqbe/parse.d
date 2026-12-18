@@ -6,6 +6,11 @@ import core.stdc.string;
 
 import dqbe.tokenize;
 
+enum TargetArch {
+  X86_64,
+  ARM64
+}
+
 enum InstKind {
   IK_label,
   IK_assign,
@@ -70,7 +75,7 @@ struct DataDef {
 __gshared FunctionDef[1000] program_functions;
 __gshared int program_functions_count = 0;
 
-__gshared DataDef[500] program_data;
+__gshared DataDef[2000] program_data;
 __gshared int program_data_count = 0;
 
 char* token_to_str(Token* tok) {
@@ -87,7 +92,7 @@ void parse_data() {
     error("Expected global name starting with $ after 'data'");
   }
   
-  assert(program_data_count < 500);
+  assert(program_data_count < 2000);
   DataDef* def = &program_data[program_data_count++];
   def.name = token_to_str(name_tok);
   def.items_count = 0;
@@ -392,7 +397,8 @@ void parse_instruction_list(FunctionDef* fn) {
       } else if (op_tok.len == 4 && strncmp(op_tok.str, "call", 4) == 0) {
         inst.op = token_to_str(op_tok); // "call"
         Token* target = consume_kind(TokenKind.TK_global);
-        if (!target) error("Expected call target global name");
+        if (!target) target = consume_kind(TokenKind.TK_temp);
+        if (!target) error("Expected call target global or temp name");
         inst.arg1 = token_to_str(target);
         inst.call_args_count = 0;
         
@@ -541,7 +547,8 @@ void parse_instruction_list(FunctionDef* fn) {
       inst.op = token_to_str(op_tok);
       
       Token* target = consume_kind(TokenKind.TK_global);
-      if (!target) error("Expected call target global name");
+      if (!target) target = consume_kind(TokenKind.TK_temp);
+      if (!target) error("Expected call target global or temp name");
       inst.arg1 = token_to_str(target);
       inst.call_args_count = 0;
       
@@ -688,4 +695,24 @@ unittest {
   
   assert(fn.instructions[2].kind == InstKind.IK_ret);
   assert(strcmp(fn.instructions[2].arg1, "%t1") == 0);
+}
+
+unittest {
+  char* input = cast(char*) "\n    data $hval = { h -12 }\n    export function w $apply(l %fp, w %x) {\n    @start\n      call %fp(w %x)\n      %r =w call %fp(w %x)\n      ret %r\n    }\n  ";
+
+  token = tokenize(input);
+  parse_program();
+
+  assert(program_data_count == 1);
+  assert(program_data[0].items[0].type == 'h');
+  assert(strcmp(program_data[0].items[0].val_str, "-12") == 0);
+
+  assert(program_functions_count == 1);
+  FunctionDef* fn = &program_functions[0];
+  assert(fn.inst_count == 4);
+  assert(fn.instructions[1].kind == InstKind.IK_call);
+  assert(strcmp(fn.instructions[1].arg1, "%fp") == 0);
+  assert(fn.instructions[2].kind == InstKind.IK_assign);
+  assert(strcmp(fn.instructions[2].op, "call") == 0);
+  assert(strcmp(fn.instructions[2].arg1, "%fp") == 0);
 }

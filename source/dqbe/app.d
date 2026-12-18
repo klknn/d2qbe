@@ -16,7 +16,6 @@ import dqbe.regalloc : init_regalloc;
 
 extern (C)
 int main(int argc, char** argv) {
-  fprintf(get_stderr(), "DEBUG_APP_START: dqbe is starting!\n");
   bool target_wasm32 = false;
   bool target_wasm4 = false;
 
