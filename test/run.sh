@@ -190,12 +190,12 @@ for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/
   actual_ldc="$?"
   if [ "$actual_ldc" != 0 ]; then
     echo "LDC compilation failed for $test_file"
-    rm -f tmp_ldc_test
+    rm -f tmp_ldc_test tmp_ldc_test.exe tmp_ldc_test.obj
     exit 1
   fi
   $RUN_CROSS ./tmp_ldc_test
   actual_ldc_exit="$?"
-  rm -f tmp_ldc_test
+  rm -f tmp_ldc_test tmp_ldc_test.exe tmp_ldc_test.obj
   if [ "$actual_ldc_exit" != 0 ]; then
     echo "LDC execution failed for $test_file with exit code $actual_ldc_exit"
     exit 1

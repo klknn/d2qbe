@@ -10,4 +10,4 @@ fi
 ./dqbe < test/liveness_bug.ssa > tmp_liveness_bug.s
 cc -o tmp_liveness_bug tmp_liveness_bug.s
 ./tmp_liveness_bug
-rm -f tmp_liveness_bug.s tmp_liveness_bug
+rm -f tmp_liveness_bug.s tmp_liveness_bug tmp_liveness_bug.exe

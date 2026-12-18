@@ -122,6 +122,6 @@ assert_dqbe_file 0 "test/multidim_test.d"
 assert_dqbe_file 0 "test/template_test.d"
 
 # Clean up temp files
-rm -f tmp tmp.s
+rm -f tmp tmp.exe tmp.s
 
 echo "Self-hosting verification with dqbe PASSED!"

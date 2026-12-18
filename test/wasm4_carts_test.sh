@@ -12,6 +12,18 @@ grep -q 'archive=w4-mac.zip' tools/download_w4.sh
 grep -q 'archive=w4-linux.zip' tools/download_w4.sh
 grep -q 'archive=w4-windows.zip' tools/download_w4.sh
 
+# Verify download_w4.sh skips network download when CLI is already cached
+rm -rf tmp_w4_cache_test
+mkdir -p tmp_w4_cache_test
+case "${OS:-$(uname -s)}" in
+  Windows_NT|MINGW*|MSYS*) cache_exe=w4.exe ;;
+  *) cache_exe=w4 ;;
+esac
+printf '#!/bin/sh\nexit 0\n' > "tmp_w4_cache_test/$cache_exe"
+chmod +x "tmp_w4_cache_test/$cache_exe"
+W4_RELEASE_BASE=http://127.0.0.1:1 sh ./tools/download_w4.sh tmp_w4_cache_test >/dev/null
+rm -rf tmp_w4_cache_test
+
 for cart in tetromino minicraft flight snake puyo samegame; do
   test -f "demo/wasm4/$cart.d"
   test -f "tmp_wasm4/$cart.wasm"
@@ -62,6 +74,24 @@ if [ -x "$JSC" ]; then
     }
   '
   echo "PASS: WASM-4 carts survive 1200 frames of 60fps gameplay in fixed 64KB memory (jsc)"
+elif command -v node >/dev/null 2>&1; then
+  node -e '
+    const fs = require("fs");
+    for (const cart of ["tetromino", "minicraft", "flight", "snake", "puyo", "samegame"]) {
+      const path = "tmp_wasm4/" + cart + ".wasm";
+      const bytes = fs.readFileSync(path);
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
+      const env = { memory, rect(x, y, w, h) {} };
+      const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env });
+      const view = new Uint8Array(memory.buffer);
+      inst.exports.start();
+      for (let frame = 1; frame <= 1200; frame++) {
+        view[22] = (frame % 17 === 0) ? 32 : ((frame % 23 === 0) ? 128 : ((frame % 31 === 0) ? 1 : 0));
+        inst.exports.update();
+      }
+    }
+  '
+  echo "PASS: WASM-4 carts survive 1200 frames of 60fps gameplay in fixed 64KB memory (node)"
 fi
 
 echo "PASS: D-only WASM-4 cartridges build with drawing, input, Snake, Puyo, and SameGame state ABI"

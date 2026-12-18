@@ -4,6 +4,12 @@ import core.stdc.stdio;
 import core.stdc.stdlib;
 import core.stdc.string;
 
+version (Windows) {
+  extern (C) int _fileno(FILE* stream);
+  extern (C) int _setmode(int fd, int mode);
+  enum int _O_BINARY = 0x8000;
+}
+
 import dqbe.parse;
 import dqbe.tokenize;
 
@@ -882,9 +888,18 @@ bool emit_wasm_program(FILE* output) {
     dispose(data);
   }
 
-  if (ok && fwrite(binary.data, 1, binary.length, output) != binary.length) {
-    wasm_error("failed to write module");
-    ok = false;
+  if (ok) {
+    version (Windows) {
+      fflush(output);
+      int fd = _fileno(output);
+      if (fd >= 0) {
+        _setmode(fd, _O_BINARY);
+      }
+    }
+    if (fwrite(binary.data, 1, binary.length, output) != binary.length) {
+      wasm_error("failed to write module");
+      ok = false;
+    }
   }
   dispose(binary);
   return ok;
@@ -915,6 +930,37 @@ unittest {
     0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, 0x2a, 0x0f, 0x0b,
   ];
   assert(binary == expected);
+}
+
+unittest {
+  // Regression test: writing to a text-mode stream (such as stdout on Windows)
+  // must switch to binary mode so 0x0a bytes (e.g. Wasm code section ID) are
+  // not corrupted into 0x0d 0x0a.
+  char* input = cast(char*) "export function w $main() {\n@start\nret 42\n}\n";
+  token = tokenize(input);
+  parse_program();
+
+  FILE* output = fopen("tmp_wasm_textmode_test.wasm", "w");
+  assert(output != null);
+  assert(emit_wasm_program(output));
+  fclose(output);
+
+  output = fopen("tmp_wasm_textmode_test.wasm", "rb");
+  assert(output != null);
+  ubyte[64] binary;
+  int len = cast(int) fread(&binary[0], 1, binary.length, output);
+  fclose(output);
+  remove("tmp_wasm_textmode_test.wasm");
+
+  const(ubyte)[38] expected = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x08, 0x01, 0x04, 'm', 'a', 'i', 'n', 0x00, 0x00,
+    0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, 0x2a, 0x0f, 0x0b,
+  ];
+  assert(len == expected.length);
+  assert(binary[0 .. len] == expected);
 }
 
 unittest {

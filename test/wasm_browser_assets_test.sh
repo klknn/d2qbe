@@ -25,4 +25,19 @@ grep -q 'WASM_BROWSER_OPEN' test/wasm_browser/serve.sh
 grep -q '"allocator_growth"' tmp_wasm_browser/manifest.json
 grep -q '"pointer_arithmetic","expected":1' tmp_wasm_browser/manifest.json
 
+if command -v node >/dev/null 2>&1; then
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    for (const name of fs.readdirSync("tmp_wasm_browser")) {
+      if (!name.endsWith(".wasm")) continue;
+      const bytes = fs.readFileSync(path.join("tmp_wasm_browser", name));
+      if (!WebAssembly.validate(bytes)) {
+        throw new Error("Invalid WebAssembly binary: " + name);
+      }
+    }
+  '
+  echo "PASS: all browser Wasm binaries validated with WebAssembly.validate (node)"
+fi
+
 echo "PASS: browser Wasm fixtures and pages are available"

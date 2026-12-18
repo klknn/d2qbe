@@ -18,6 +18,11 @@ if [ "$HEADER" != "0061736d01000000" ]; then
   echo "FAILED: expected WebAssembly magic and version, got $HEADER"
   exit 1
 fi
+BYTES=$(od -An -tx1 "$OUTPUT" | tr -d '[:space:]')
+if [ "$BYTES" != "0061736d010000000105016000017f03020100070801046d61696e00000a07010500412a0f0b" ]; then
+  echo "FAILED: expected exact 38-byte WebAssembly module (check binary stdout mode), got $BYTES"
+  exit 1
+fi
 
 echo "PASS: dqbe -t wasm32 emits a WebAssembly binary"
 

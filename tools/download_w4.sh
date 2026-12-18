@@ -11,6 +11,11 @@ case "${OS:-$(uname -s)}" in
   *) echo "unsupported platform for the official WASM-4 CLI: $(uname -s)" >&2; exit 2 ;;
 esac
 
+if [ "${W4_FORCE_DOWNLOAD:-0}" != "1" ] && [ -x "$DESTINATION/$executable" ]; then
+  printf 'WASM-4 CLI ready (cached): %s/%s\n' "$DESTINATION" "$executable"
+  exit 0
+fi
+
 mkdir -p "$DESTINATION"
 curl -fL --retry 3 "$RELEASE_BASE/$archive" -o "$DESTINATION/$archive"
 unzip -o "$DESTINATION/$archive" -d "$DESTINATION"
