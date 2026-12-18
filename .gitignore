@@ -11,6 +11,9 @@
 !tool/filter_msg.py
 !test/wasm_browser/
 !test/wasm_browser/*.html
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
 tmp*
 test/self_host_dqbe.d
 
