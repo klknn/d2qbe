@@ -681,10 +681,11 @@ unittest {
   Node* c2 = stmt();
   assert(c2 != null && strncmp(c2.ident.str, "pick_double", c2.ident.len) == 0);
 
-  // AliasSeq, Parameters, Unqual, and shorthand alias template unit tests
-  user_input = cast(char*) "template AliasSeq(TList...) { alias AliasSeq = TList; } template Parameters(T) { static if (is(T P == function)) alias Parameters = P; else static if (is(T P == delegate)) alias Parameters = Parameters!P; else alias Parameters = AliasSeq!(); } alias ConstOf(T) = const(T); static assert(AliasSeq!(int, double, long).length == 3); static assert(is(AliasSeq!(int, double, long)[1] == double)); static assert(Parameters!(int function(double, long)).length == 2); static assert(Parameters!(void delegate(int)).length == 1); static assert(is(ConstOf!int == const(int)));";
+  // AliasSeq, Parameters, Unqual, shorthand alias template, and mixin template unit tests
+  user_input = cast(char*) "template AliasSeq(TList...) { alias AliasSeq = TList; } template Parameters(T) { static if (is(T P == function)) alias Parameters = P; else static if (is(T P == delegate)) alias Parameters = Parameters!P; else alias Parameters = AliasSeq!(); } alias ConstOf(T) = const(T); mixin template MixFields(T) { T a; T b; } struct MixS { mixin MixFields!int; } static assert(AliasSeq!(int, double, long).length == 3); static assert(is(AliasSeq!(int, double, long)[1] == double)); static assert(Parameters!(int function(double, long)).length == 2); static assert(Parameters!(void delegate(int)).length == 1); static assert(is(ConstOf!int == const(int))); static assert(MixS.tupleof.length == 2);";
   token = tokenize(user_input);
   program();
+  assert(find_struct("MixS") != null && find_struct("MixS").members_count == 2);
   reset_ast_state();
 }
 

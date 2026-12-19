@@ -205,6 +205,34 @@ const(char)[] ctfe_gen_stmt() {
 
 mixin(ctfe_gen_decl());
 
+// Mixin templates: struct-level, top-level, and function-local
+mixin template CounterMixin(T) {
+    T count;
+    void inc(T d) { count = count + d; }
+}
+
+struct MixedCounter {
+    mixin CounterMixin!int;
+    mixin("int tag;");
+}
+
+int ctfe_mixed_counter() {
+    MixedCounter mc;
+    mc.count = 10;
+    mc.tag = 5;
+    mc.inc(7);
+    return mc.count + mc.tag; // 22
+}
+
+mixin template TopAdder(T) {
+    T mixed_add(T a, T b) { return a + b; }
+}
+mixin TopAdder!int;
+
+mixin template LocalInit(int V) {
+    int local_mixed = V;
+}
+
 // Compile-time enum manifest constants using CTFE
 enum FIB10 = fib(10);
 enum FACT6 = fact(6);
@@ -244,6 +272,9 @@ static assert(CtfeRange(7, 20).front() == 7);
 static assert(ctfe_apply(&ctfe_triple, 14) == 42);
 static assert(MIXIN_CONST == 123);
 static assert(mixin(ctfe_gen_expr()) == 42);
+static assert(ctfe_mixed_counter() == 22);
+static assert(mixed_add(19, 23) == 42);
+static assert(MixedCounter.tupleof.length == 2);
 
 // Top-level static if with CTFE condition
 static if (isPowerOf2(32)) {
@@ -336,11 +367,21 @@ extern(C) int main() {
     }
     assert(empty_cnt == 0);
 
-    // String mixin statement & expression at runtime
+    // String mixin & mixin template at runtime
     int mix_acc = mixin(ctfe_gen_expr());
     mixin(ctfe_gen_stmt());
     assert(mix_acc == 62);
     assert(MIXIN_CONST == 123);
+    assert(mixed_add(3, 4) == 7);
+
+    MixedCounter rt_mc;
+    rt_mc.count = 1;
+    rt_mc.tag = 2;
+    rt_mc.inc(9);
+    assert(rt_mc.count == 10 && rt_mc.tag == 2);
+
+    mixin LocalInit!25;
+    assert(local_mixed == 25);
 
     return 0;
 }

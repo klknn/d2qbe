@@ -1251,16 +1251,34 @@ unittest {
  * Parses a primary expression followed by any postfix operators.
  * EBNF: primary = num | "true" | "false" | "cast" "(" Type ")" unary | ident ("(" expr* ")")? | "(" expr ")" | postfix_ops
  */
-/// Evaluates `mixin(expr)` via CTFE and tokenizes the resulting D source string.
+/// Evaluates `mixin(str_expr)` via CTFE or `mixin TemplateName!(Args)` and returns a `TK_eof`-terminated token list.
 Token* eval_mixin_tokens() {
-  expect("(");
-  Node* arg = expr();
-  expect(")");
-  char* code_str = null;
-  if (!ctfe_try_eval_str(arg, &code_str) || !code_str) {
-    error("mixin argument must evaluate to a compile-time string");
+  if (consume("(")) {
+    Node* arg = expr();
+    expect(")");
+    char* code_str = null;
+    if (!ctfe_try_eval_str(arg, &code_str) || !code_str) {
+      error("mixin argument must evaluate to a compile-time string");
+    }
+    return tokenize(code_str);
   }
-  return tokenize(code_str);
+  char* base_name = dup_tok_str(expect_ident());
+  TemplateArg[MAX_TEMPLATE_PARAMS] args;
+  int arg_count = 0;
+  if (consume("!")) {
+    arg_count = parse_template_args(&args[0]);
+  }
+  TemplateSymbol* tmpl = match_template_overload(base_name, &args[0], arg_count);
+  if (!tmpl) error("no matching mixin template for instantiation");
+  Token* toks = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &args[0], arg_count, null);
+  Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
+  eof_tok.kind = TokenKind.TK_eof;
+  eof_tok.str = cast(char*) "";
+  if (!toks) return eof_tok;
+  Token* tail = toks;
+  while (tail.next) tail = tail.next;
+  tail.next = eof_tok;
+  return toks;
 }
 
 /// Parses a `mixin(str_expr);` declaration or statement.
@@ -2510,6 +2528,17 @@ void parse_struct_or_union(bool is_union) {
   expect("{");
   while (!consume("}")) {
     while (consume_attr()) {}
+    if (consume("mixin")) {
+      Token* mix_toks = eval_mixin_tokens();
+      expect(";");
+      if (mix_toks && mix_toks.kind != TokenKind.TK_eof) {
+        Token* tail = mix_toks;
+        while (tail.next && tail.next.kind != TokenKind.TK_eof) tail = tail.next;
+        tail.next = token;
+        token = mix_toks;
+      }
+      continue;
+    }
     if (is_token("this")) {
       consume("this");
       Type ret_type;
@@ -3093,6 +3122,11 @@ void parse_top_level() {
     return;
   }
   if (is_token("mixin")) {
+    if (token.next && tok_eq(token.next, "template")) {
+      expect("mixin");
+      parse_template();
+      return;
+    }
     parse_mixin_stmt(true);
     return;
   }
