@@ -1777,6 +1777,13 @@ Node* parse_add() {
       if (op_call) { node = op_call; continue; }
       node = new_node_binop(NodeKind.NK_sub, node, rhs);
     }
+    else if (consume("~")) {
+      Node* rhs = parse_mul();
+      Node* op_call = try_lower_struct_op("opBinary", "~", node, rhs);
+      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "~", rhs, node);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_cat, node, rhs);
+    }
     else {
       return node;
     }

@@ -70,6 +70,7 @@ enum NodeKind {
   NK_label, // label:
   NK_lambda, // (params) => expr or (params) { stmts }
   NK_member_delegate, // &obj.method
+  NK_cat, // ~ (compile-time string/slice concatenation)
 }
 
 enum int QUAL_CONST = 1;

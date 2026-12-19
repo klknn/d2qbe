@@ -203,17 +203,14 @@ struct Vec2 {
   int y;
   this(int a, int b) { x = a; y = b; }
   Vec2 opBinary(string op)(Vec2 rhs) {
-    static if (op == "+") return Vec2(x + rhs.x, y + rhs.y);
-    else static if (op == "-") return Vec2(x - rhs.x, y - rhs.y);
-    else return Vec2(x * rhs.x, y * rhs.y);
+    return mixin("Vec2(x " ~ op ~ " rhs.x, y " ~ op ~ " rhs.y)");
   }
   Vec2 opUnary(string op)() {
     static if (op == "-") return Vec2(-x, -y);
     else return Vec2(x, y);
   }
   void opOpAssign(string op)(Vec2 rhs) {
-    static if (op == "+") { x += rhs.x; y += rhs.y; }
-    else static if (op == "-") { x -= rhs.x; y -= rhs.y; }
+    mixin("x " ~ op ~ "= rhs.x; y " ~ op ~ "= rhs.y;");
   }
   bool opEquals(Vec2 rhs) {
     return x == rhs.x && y == rhs.y;

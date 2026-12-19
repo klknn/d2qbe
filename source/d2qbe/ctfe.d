@@ -279,6 +279,34 @@ bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   if (!ctfe_eval_expr(frame, node.lhs, &lhs_v)) return false;
   if (!ctfe_eval_expr(frame, node.rhs, &rhs_v)) return false;
 
+  if (node.kind == NodeKind.NK_cat) {
+    if (lhs_v.kind == CtfeValKind.CV_slice && rhs_v.kind == CtfeValKind.CV_slice) {
+      int llen = lhs_v.slice_len;
+      int rlen = rhs_v.slice_len;
+      char* buf = cast(char*) calloc(1, llen + rlen + 1);
+      if (llen > 0 && lhs_v.ptr_val) memcpy(buf, lhs_v.ptr_val, llen);
+      if (rlen > 0 && rhs_v.ptr_val) memcpy(buf + llen, rhs_v.ptr_val, rlen);
+      buf[llen + rlen] = '\0';
+      Type st;
+      st.name = "char";
+      st.ptr_depth = 0;
+      st.array_dims = 0;
+      st.is_slice = true;
+      st.is_ref = false;
+      st.fn_type_id = 0;
+      st.qualifiers = 0;
+      out_val.kind = CtfeValKind.CV_slice;
+      out_val.type = st;
+      out_val.ptr_val = buf;
+      out_val.slice_len = llen + rlen;
+      out_val.int_val = 0;
+      out_val.float_val = 0.0;
+      return true;
+    }
+    ctfe_set_error("unsupported operand types for ~ in CTFE");
+    return false;
+  }
+
   if (lhs_v.kind == CtfeValKind.CV_float || rhs_v.kind == CtfeValKind.CV_float) {
     double fa = ctfe_as_double(&lhs_v);
     double fb = ctfe_as_double(&rhs_v);
@@ -556,7 +584,8 @@ bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
       node.kind == NodeKind.NK_le || node.kind == NodeKind.NK_eq ||
       node.kind == NodeKind.NK_ne || node.kind == NodeKind.NK_bitwise_and ||
       node.kind == NodeKind.NK_bitwise_or || node.kind == NodeKind.NK_bitwise_xor ||
-      node.kind == NodeKind.NK_lshift || node.kind == NodeKind.NK_rshift) {
+      node.kind == NodeKind.NK_lshift || node.kind == NodeKind.NK_rshift ||
+      node.kind == NodeKind.NK_cat) {
     return ctfe_eval_binop(frame, node, out_val);
   }
 
