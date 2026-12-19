@@ -1314,10 +1314,47 @@ Node* parse_postfix(Node* node) {
       Node* dot_node = new_node(NodeKind.NK_dot);
       dot_node.lhs = node;
       dot_node.ident = mem_tok;
+      bool method_had_bang = false;
+      TemplateArg[MAX_TEMPLATE_PARAMS] m_expl_args;
+      int m_expl_count = 0;
+      if (is_token("!")) {
+        method_had_bang = true;
+        expect("!");
+        m_expl_count = parse_template_args(&m_expl_args[0]);
+      }
       if (consume("(")) {
         Node* call = new_node(NodeKind.NK_funcall);
         call.lhs = dot_node;
         parse_call_args(call);
+        Type recv_t;
+        bool has_recv = infer_expr_type(node, &recv_t);
+        bool resolved_member = false;
+        if (has_recv && find_struct(recv_t.name) != null) {
+          char* tmpl_key = cast(char*) calloc(1, strlen(recv_t.name) + mem_tok.len + 16);
+          sprintf(tmpl_key, "_D_struct_%s_%.*s", recv_t.name, mem_tok.len, mem_tok.str);
+          if (find_template(tmpl_key) != null) {
+            char* mangled = null;
+            if (method_had_bang) {
+              TemplateSymbol* tmpl = match_template_overload(tmpl_key, &m_expl_args[0], m_expl_count);
+              if (tmpl) mangled = instantiate_template_with_args(tmpl, &m_expl_args[0], m_expl_count);
+              else mangled = try_instantiate_ifti(tmpl_key, call, &m_expl_args[0], m_expl_count);
+            } else {
+              mangled = try_instantiate_ifti(tmpl_key, call, null, 0);
+            }
+            if (mangled) {
+              dot_node.ident = make_synth_token(TokenKind.TK_identifier, strip_struct_method_prefix(mangled, recv_t.name));
+              resolved_member = true;
+            }
+          }
+        }
+        if (!resolved_member && method_had_bang) {
+          char* ukey = dup_tok_str(mem_tok);
+          TemplateSymbol* utmpl = match_template_overload(ukey, &m_expl_args[0], m_expl_count);
+          if (utmpl) {
+            char* umangled = instantiate_template_with_args(utmpl, &m_expl_args[0], m_expl_count);
+            dot_node.ident = make_synth_token(TokenKind.TK_identifier, umangled);
+          }
+        }
         node = call;
       } else {
         node = dot_node;
@@ -1629,10 +1666,16 @@ Node* unary() {
     return node;
   }
   if (consume("-")) {
-    return new_node_binop(NodeKind.NK_sub, new_node_num(0), unary());
+    Node* operand = unary();
+    Node* op_call = try_lower_struct_op("opUnary", "-", operand, null);
+    if (op_call) return op_call;
+    return new_node_binop(NodeKind.NK_sub, new_node_num(0), operand);
   }
   if (consume("+")) {
-    return primary();
+    Node* operand = unary();
+    Node* op_call = try_lower_struct_op("opUnary", "+", operand, null);
+    if (op_call) return op_call;
+    return operand;
   }
   if (consume("!")) {
     Node* node = new_node(NodeKind.NK_logical_not);
@@ -1640,8 +1683,11 @@ Node* unary() {
     return node;
   }
   if (consume("~")) {
+    Node* operand = unary();
+    Node* op_call = try_lower_struct_op("opUnary", "~", operand, null);
+    if (op_call) return op_call;
     Node* node = new_node(NodeKind.NK_bitwise_not);
-    node.lhs = unary();
+    node.lhs = operand;
     return node;
   }
   return primary();
@@ -1655,15 +1701,22 @@ Node* parse_mul() {
   Node* node = unary();
   for (;;) {
     if (consume("*")) {
-      printf("# DEBUG: parse_mul matched '*'\n");
-      node = new_node_binop(NodeKind.NK_mul, node, unary());
-      printf("# DEBUG: parse_mul created NodeKind.NK_mul=%d node.kind=%d\n", NodeKind.NK_mul, node.kind);
+      Node* rhs = unary();
+      Node* op_call = try_lower_struct_op("opBinary", "*", node, rhs);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_mul, node, rhs);
     }
     else if (consume("/")) {
-      node = new_node_binop(NodeKind.NK_div, node, unary());
+      Node* rhs = unary();
+      Node* op_call = try_lower_struct_op("opBinary", "/", node, rhs);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_div, node, rhs);
     }
     else if (consume("%")) {
-      node = new_node_binop(NodeKind.NK_mod, node, unary());
+      Node* rhs = unary();
+      Node* op_call = try_lower_struct_op("opBinary", "%", node, rhs);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_mod, node, rhs);
     }
     else {
       return node;
@@ -1679,10 +1732,16 @@ Node* parse_add() {
   Node* node = parse_mul();
   for (;;) {
     if (consume("+")) {
-      node = new_node_binop(NodeKind.NK_add, node, parse_mul());
+      Node* rhs = parse_mul();
+      Node* op_call = try_lower_struct_op("opBinary", "+", node, rhs);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_add, node, rhs);
     }
     else if (consume("-")) {
-      node = new_node_binop(NodeKind.NK_sub, node, parse_mul());
+      Node* rhs = parse_mul();
+      Node* op_call = try_lower_struct_op("opBinary", "-", node, rhs);
+      if (op_call) { node = op_call; continue; }
+      node = new_node_binop(NodeKind.NK_sub, node, rhs);
     }
     else {
       return node;
@@ -1717,16 +1776,28 @@ Node* relational() {
   Node* node = parse_shift();
   for (;;) {
     if (consume("<")) {
-      node = new_node_binop(NodeKind.NK_lt_op, node, parse_shift());
+      Node* rhs = parse_shift();
+      Node* cmp = try_lower_struct_op("opCmp", null, node, rhs);
+      if (cmp) { node = new_node_binop(NodeKind.NK_lt_op, cmp, new_node_num(0)); continue; }
+      node = new_node_binop(NodeKind.NK_lt_op, node, rhs);
     }
     else if (consume("<=")) {
-      node = new_node_binop(NodeKind.NK_le, node, parse_shift());
+      Node* rhs = parse_shift();
+      Node* cmp = try_lower_struct_op("opCmp", null, node, rhs);
+      if (cmp) { node = new_node_binop(NodeKind.NK_le, cmp, new_node_num(0)); continue; }
+      node = new_node_binop(NodeKind.NK_le, node, rhs);
     }
     else if (consume(">")) {
-      node = new_node_binop(NodeKind.NK_lt_op, parse_shift(), node);
+      Node* rhs = parse_shift();
+      Node* cmp = try_lower_struct_op("opCmp", null, node, rhs);
+      if (cmp) { node = new_node_binop(NodeKind.NK_lt_op, new_node_num(0), cmp); continue; }
+      node = new_node_binop(NodeKind.NK_lt_op, rhs, node);
     }
     else if (consume(">=")) {
-      node = new_node_binop(NodeKind.NK_le, parse_shift(), node);
+      Node* rhs = parse_shift();
+      Node* cmp = try_lower_struct_op("opCmp", null, node, rhs);
+      if (cmp) { node = new_node_binop(NodeKind.NK_le, new_node_num(0), cmp); continue; }
+      node = new_node_binop(NodeKind.NK_le, rhs, node);
     }
     else {
       return node;
@@ -1742,10 +1813,21 @@ Node* equality() {
   Node* node = relational();
   for (;;) {
     if (consume("==")) {
-      node = new_node_binop(NodeKind.NK_eq, node, relational());
+      Node* rhs = relational();
+      Node* eq = try_lower_struct_op("opEquals", null, node, rhs);
+      if (eq) { node = eq; continue; }
+      node = new_node_binop(NodeKind.NK_eq, node, rhs);
     }
     else if (consume("!=")) {
-      node = new_node_binop(NodeKind.NK_ne, node, relational());
+      Node* rhs = relational();
+      Node* eq = try_lower_struct_op("opEquals", null, node, rhs);
+      if (eq) {
+        Node* n = new_node(NodeKind.NK_logical_not);
+        n.lhs = eq;
+        node = n;
+        continue;
+      }
+      node = new_node_binop(NodeKind.NK_ne, node, rhs);
     }
     else {
       return node;
@@ -1924,6 +2006,11 @@ Node* parse_assign() {
     if (is_compound_assign(&op_buf[0], &op_kind)) {
       token = token.next;
       Node* rhs = parse_assign();
+      char[16] base_op;
+      memcpy(&base_op[0], &op_buf[0], len - 1);
+      base_op[len - 1] = 0;
+      Node* op_call = try_lower_struct_op("opOpAssign", &base_op[0], lhs, rhs);
+      if (op_call) return op_call;
       Node* binop = new_node_binop(op_kind, lhs, rhs);
       return new_node_binop(NodeKind.NK_assign, lhs, binop);
     }
@@ -2738,6 +2825,11 @@ void parse_struct_or_union(bool is_union) {
       continue;
     }
     
+    if (is_shorthand_fn_template(token)) {
+      parse_shorthand_fn_template(name);
+      continue;
+    }
+
     bool is_ret_ref = consume("ref");
     Type t;
     parse_type(&t);
@@ -3341,7 +3433,7 @@ void parse_top_level() {
     return;
   }
   if (is_shorthand_fn_template(token)) {
-    parse_shorthand_fn_template();
+    parse_shorthand_fn_template(null);
     return;
   }
   

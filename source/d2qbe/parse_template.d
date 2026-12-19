@@ -42,6 +42,7 @@ void parse_template_params(TemplateSymbol* tmpl) {
   tmpl.param_name = null;
   tmpl.is_variadic_param = false;
   tmpl.is_fn_template = false;
+  tmpl.struct_name = null;
   tmpl.fn_params_start = null;
   tmpl.fn_params_end = null;
   while (!consume(")")) {
@@ -366,12 +367,20 @@ Token* type_to_tokens(Type* t) {
   return head;
 }
 
-/// Appends sanitized alphanumeric chars from `s[0..len]` into `dst[pos..]`.
+/// Appends sanitized identifier chars from `s[0..len]` into `dst[pos..]` (hex-encoding punctuation).
 int append_sanitized(char* dst, int pos, const(char)* s, int len) {
-  for (int i = 0; i < len && pos < 240; i++) {
+  for (int i = 0; i < len && pos < 232; i++) {
     char c = s[i];
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) dst[pos++] = c;
-    else dst[pos++] = '_';
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+      dst[pos++] = c;
+    } else {
+      char[8] hbuf;
+      snprintf(&hbuf[0], 8, "x%02x", cast(int)(cast(ubyte) c));
+      dst[pos++] = '_';
+      dst[pos++] = hbuf[0];
+      dst[pos++] = hbuf[1];
+      dst[pos++] = hbuf[2];
+    }
   }
   return pos;
 }
@@ -1088,7 +1097,7 @@ void qualify_member_tok(Token* tok, const(char)* ns_prefix) {
   tok.len = cast(int) strlen(q);
 }
 
-void parse_template_body_decl(const(char)* ns_prefix) {
+void parse_template_body_decl(const(char)* ns_prefix, const(char)* struct_name) {
   if (consume(";")) return;
   consume_leading_udas();
   if (is_token("struct")) {
@@ -1144,7 +1153,7 @@ void parse_template_body_decl(const(char)* ns_prefix) {
   if (!decl_ident) error_at(token.str, "identifier expected in template body");
   if (ns_prefix) qualify_member_tok(decl_ident, ns_prefix);
   if (is_token("(")) {
-    add_to_code(parse_function(&decl_type, decl_ident, null, false));
+    add_to_code(parse_function(&decl_type, decl_ident, struct_name, false));
     return;
   }
   Node* gvar = new_node(NodeKind.NK_gvar_decl);
@@ -1209,7 +1218,7 @@ char* instantiate_template_with_args(TemplateSymbol* tmpl, TemplateArg* args, in
   tail.next = token;
   token = inst_tokens;
   while (token && token != tail.next) {
-    parse_template_body_decl(name);
+    parse_template_body_decl(name, tmpl.struct_name);
   }
 
   parse_locals_count = saved_locals_count;
@@ -1362,6 +1371,62 @@ char* try_instantiate_ifti(const(char)* base_name, Node* call_node, TemplateArg*
   return null;
 }
 
+/// Strips the `_D_struct_<struct_name>_` prefix from a mangled member function name.
+const(char)* strip_struct_method_prefix(const(char)* mangled, const(char)* struct_name) {
+  char[256] pref;
+  snprintf(&pref[0], 256, "_D_struct_%s_", struct_name);
+  int plen = cast(int) strlen(&pref[0]);
+  if (strncmp(mangled, &pref[0], plen) == 0) return mangled + plen;
+  return mangled;
+}
+
+/// Lowers a struct operator (`opBinary`, `opUnary`, `opOpAssign`, `opEquals`, `opCmp`) to a method call AST node, or returns `null`.
+Node* try_lower_struct_op(const(char)* op_method, const(char)* op_str, Node* lhs, Node* rhs) {
+  Type lt;
+  if (!infer_expr_type(lhs, &lt)) return null;
+  if (lt.ptr_depth != 0 || lt.array_dims != 0 || lt.is_slice) return null;
+  if (find_struct(lt.name) == null) return null;
+
+  char* tmpl_key = cast(char*) calloc(1, strlen(lt.name) + strlen(op_method) + 16);
+  sprintf(tmpl_key, "_D_struct_%s_%s", lt.name, op_method);
+
+  Node* dot = new_node(NodeKind.NK_dot);
+  dot.lhs = lhs;
+  Node* call = new_node(NodeKind.NK_funcall);
+  call.lhs = dot;
+  if (rhs) push_back(&call.args, rhs);
+
+  if (op_str) {
+    if (find_template(tmpl_key) == null) return null;
+    TemplateArg op_arg;
+    init_template_arg(&op_arg);
+    op_arg.kind = TemplateArgKind.TA_string;
+    op_arg.is_value = true;
+    op_arg.str_val = op_str;
+    char* mangled = null;
+    TemplateSymbol* tmpl = match_template_overload(tmpl_key, &op_arg, 1);
+    if (tmpl) mangled = instantiate_template_with_args(tmpl, &op_arg, 1);
+    else mangled = try_instantiate_ifti(tmpl_key, call, &op_arg, 1);
+    if (!mangled) return null;
+    dot.ident = make_synth_token(TokenKind.TK_identifier, strip_struct_method_prefix(mangled, lt.name));
+    return call;
+  }
+
+  if (find_template(tmpl_key) != null) {
+    char* mangled = try_instantiate_ifti(tmpl_key, call, null, 0);
+    if (!mangled) return null;
+    dot.ident = make_synth_token(TokenKind.TK_identifier, strip_struct_method_prefix(mangled, lt.name));
+    return call;
+  }
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, tmpl_key) == 0) {
+      dot.ident = make_synth_token(TokenKind.TK_identifier, op_method);
+      return call;
+    }
+  }
+  return null;
+}
+
 unittest {
   init_types();
   registered_templates_count = 0;
@@ -1469,8 +1534,8 @@ bool is_shorthand_fn_template(Token* start) {
   return t && t.len == 1 && t.str[0] == '(';
 }
 
-/// Parses a shorthand function template `Ret name(TParams)(Params) [if (...)] { ... }`.
-void parse_shorthand_fn_template() {
+/// Parses a shorthand function template `Ret name(TParams)(Params) [if (...)] { ... }` (free or struct member).
+void parse_shorthand_fn_template(const(char)* struct_name) {
   Token* ret_start = token;
   token = skip_shorthand_ret_type(token);
   Token* ret_end = token;
@@ -1478,12 +1543,19 @@ void parse_shorthand_fn_template() {
 
   assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
   TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
-  char* name = cast(char*) calloc(1, name_tok.len + 1);
-  memcpy(name, name_tok.str, name_tok.len);
+  char* name;
+  if (struct_name) {
+    name = cast(char*) calloc(1, strlen(struct_name) + name_tok.len + 16);
+    sprintf(name, "_D_struct_%s_%.*s", struct_name, name_tok.len, name_tok.str);
+  } else {
+    name = cast(char*) calloc(1, name_tok.len + 1);
+    memcpy(name, name_tok.str, name_tok.len);
+  }
   flush_pending_udas(name);
   tmpl.name = name;
 
   parse_template_params(tmpl);
+  tmpl.struct_name = struct_name;
   Token* fn_params_start = token;
   token = skip_balanced_tokens(token, '(', ')');
   Token* fn_params_end = token;
@@ -1549,5 +1621,15 @@ unittest {
   program();
   assert(find_function("_D_addI_int_i_i") != null);
   assert(find_struct("Ns_int__B") != null);
+  reset_ast_state();
+}
+
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "struct V { int x; this(int a) { x = a; } T addM(T)(T y) { return cast(T)x + y; } V opBinary(string op)(V r) { static if (op == \"+\") return V(x + r.x); else return V(x - r.x); } } int t4() { V a = V(10); V b = V(32); V c = a + b; return c.addM(0); }";
+  token = tokenize(user_input);
+  program();
+  assert(find_template("_D_struct_V_addM") != null);
+  assert(find_template("_D_struct_V_opBinary") != null);
   reset_ast_state();
 }

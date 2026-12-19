@@ -433,6 +433,7 @@ struct TemplateSymbol {
   int param_count;
   bool is_variadic_param;
   bool is_fn_template;
+  const(char)* struct_name;
   Token* fn_params_start;
   Token* fn_params_end;
   Token* body_start;

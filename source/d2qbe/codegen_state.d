@@ -171,7 +171,9 @@ bool is_unsigned_arith_type(Type* t) {
 
 /// Maps a D `Type` to its QBE base type (`w`, `l`, `s`, or `d`).
 char qbe_type_for_type(Type* t) {
-  if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0) return qbe_address_type();
+  if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0 || t.is_slice || (t.name != null && find_struct(t.name) != null)) {
+    return qbe_address_type();
+  }
   if (strcmp(t.name, "float") == 0) return 's';
   if (strcmp(t.name, "double") == 0) return 'd';
   if (is_64bit_int_type(t)) return 'l';

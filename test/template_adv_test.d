@@ -180,6 +180,53 @@ template MathNS(T) {
   struct Box { T val; }
 }
 
+// Slice 4: Member function templates, nested method templates, UFCS template calls, and D template operator overloading
+struct CalcBox {
+  int base;
+  T addAs(T)(T x) {
+    return cast(T) base + x;
+  }
+  T scaled(T, int K = 2)(T x) {
+    return (cast(T) base + x) * cast(T) K;
+  }
+}
+
+struct ScaledBox(T) {
+  T val;
+  U mulAs(U)(U k) {
+    return cast(U) val * k;
+  }
+}
+
+struct Vec2 {
+  int x;
+  int y;
+  this(int a, int b) { x = a; y = b; }
+  Vec2 opBinary(string op)(Vec2 rhs) {
+    static if (op == "+") return Vec2(x + rhs.x, y + rhs.y);
+    else static if (op == "-") return Vec2(x - rhs.x, y - rhs.y);
+    else return Vec2(x * rhs.x, y * rhs.y);
+  }
+  Vec2 opUnary(string op)() {
+    static if (op == "-") return Vec2(-x, -y);
+    else return Vec2(x, y);
+  }
+  void opOpAssign(string op)(Vec2 rhs) {
+    static if (op == "+") { x += rhs.x; y += rhs.y; }
+    else static if (op == "-") { x -= rhs.x; y -= rhs.y; }
+  }
+  bool opEquals(Vec2 rhs) {
+    return x == rhs.x && y == rhs.y;
+  }
+  int opCmp(Vec2 rhs) {
+    int da = x * x + y * y;
+    int db = rhs.x * rhs.x + rhs.y * rhs.y;
+    if (da < db) return -1;
+    if (da > db) return 1;
+    return 0;
+  }
+}
+
 struct MyTagStruct { int x; }
 union MyTagUnion { int a; float b; }
 
@@ -304,6 +351,41 @@ extern (C) int main() {
   assert(ib.val == 42);
   assert(MathNS!int.Box.sizeof == 4);
   assert(MathNS!double.Box.sizeof == 8);
+
+  // Member function templates (explicit, IFTI, default arg, inside template struct, UFCS)
+  CalcBox cb;
+  cb.base = 10;
+  assert(cb.addAs!int(32) == 42);
+  assert(cb.addAs(32) == 42);
+  assert(cb.addAs(2.5) == 12.5);
+  assert(cb.scaled!int(11) == 42);
+  assert(cb.scaled!(int, 3)(4) == 42);
+
+  ScaledBox!int sb;
+  sb.val = 12;
+  assert(sb.mulAs(3.5) == 42.0);
+  assert(15.clamp!int(0, 10) == 10);
+
+  // Template operator overloading (opBinary, opUnary, opOpAssign, opEquals, opCmp)
+  Vec2 v1 = Vec2(10, 20);
+  Vec2 v2 = Vec2(3, 4);
+  Vec2 vsum = v1 + v2;
+  assert(vsum.x == 13 && vsum.y == 24);
+  Vec2 vdiff = v1 - v2;
+  assert(vdiff.x == 7 && vdiff.y == 16);
+  Vec2 vprod = v1 * v2;
+  assert(vprod.x == 30 && vprod.y == 80);
+  Vec2 vneg = -v2;
+  assert(vneg.x == -3 && vneg.y == -4);
+  Vec2 vacc = Vec2(1, 2);
+  vacc += v2;
+  assert(vacc.x == 4 && vacc.y == 6);
+  vacc -= Vec2(1, 1);
+  assert(vacc == Vec2(3, 5));
+  assert(vacc != v1);
+  assert(v2 < v1);
+  assert(v1 > v2);
+  assert(v2 <= v2);
 
   printf("Advanced template tests passed!\n");
   return 0;
