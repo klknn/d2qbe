@@ -8,6 +8,7 @@ module d2qbe.parse;
 
 import d2qbe.ast;
 import d2qbe.parse_traits;
+import d2qbe.parse_op;
 import d2qbe.parse_template;
 import d2qbe.ctfe;
 import d2qbe.tokenize;

@@ -11,7 +11,7 @@ else
     OBJ_EXT = o
 endif
 
-OBJS=tokenize.$(OBJ_EXT) config.$(OBJ_EXT) ast.$(OBJ_EXT) parse_traits.$(OBJ_EXT) parse_template.$(OBJ_EXT) parse.$(OBJ_EXT) ctfe_mem.$(OBJ_EXT) ctfe.$(OBJ_EXT) codegen_state.$(OBJ_EXT) codegen_type.$(OBJ_EXT) codegen.$(OBJ_EXT) c_declarations.$(OBJ_EXT) app.$(OBJ_EXT)
+OBJS=tokenize.$(OBJ_EXT) config.$(OBJ_EXT) ast.$(OBJ_EXT) parse_traits.$(OBJ_EXT) parse_template.$(OBJ_EXT) parse_op.$(OBJ_EXT) parse.$(OBJ_EXT) ctfe_mem.$(OBJ_EXT) ctfe.$(OBJ_EXT) codegen_state.$(OBJ_EXT) codegen_type.$(OBJ_EXT) codegen.$(OBJ_EXT) c_declarations.$(OBJ_EXT) app.$(OBJ_EXT)
 
 all: d2qbe dqbe qbe/qbe
 
@@ -32,7 +32,9 @@ parse_traits.$(OBJ_EXT): source/d2qbe/parse_traits.d source/d2qbe/parse.d source
 
 parse_template.$(OBJ_EXT): source/d2qbe/parse_template.d source/d2qbe/parse.d source/d2qbe/parse_traits.d ast.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
 
-parse.$(OBJ_EXT): source/d2qbe/parse.d source/d2qbe/parse_traits.d source/d2qbe/parse_template.d ast.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
+parse_op.$(OBJ_EXT): source/d2qbe/parse_op.d source/d2qbe/parse.d source/d2qbe/parse_template.d source/d2qbe/parse_traits.d ast.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
+
+parse.$(OBJ_EXT): source/d2qbe/parse.d source/d2qbe/parse_traits.d source/d2qbe/parse_template.d source/d2qbe/parse_op.d ast.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT)
 
 ctfe_mem.$(OBJ_EXT): source/d2qbe/ctfe_mem.d parse.$(OBJ_EXT) tokenize.$(OBJ_EXT) config.$(OBJ_EXT) c_declarations.$(OBJ_EXT)
 
@@ -137,7 +139,7 @@ unittest: unittest-frontend unittest-backend
 	dub test
 
 unittest-frontend:
-	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/ast.d source/d2qbe/parse_traits.d source/d2qbe/parse_template.d source/d2qbe/parse.d source/d2qbe/ctfe_mem.d source/d2qbe/ctfe.d source/d2qbe/codegen_state.d source/d2qbe/codegen_type.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend
+	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/ast.d source/d2qbe/parse_traits.d source/d2qbe/parse_template.d source/d2qbe/parse_op.d source/d2qbe/parse.d source/d2qbe/ctfe_mem.d source/d2qbe/ctfe.d source/d2qbe/codegen_state.d source/d2qbe/codegen_type.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend
 	./unittest_frontend
 	rm -f unittest_frontend unittest_frontend.exe unittest_frontend.obj unittest_frontend.pdb
 
