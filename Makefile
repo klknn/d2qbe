@@ -133,12 +133,12 @@ unittest: unittest-frontend unittest-backend
 unittest-frontend:
 	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/ast.d source/d2qbe/parse.d source/d2qbe/ctfe_mem.d source/d2qbe/ctfe.d source/d2qbe/codegen_state.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend
 	./unittest_frontend
-	rm -f unittest_frontend unittest_frontend.obj unittest_frontend.pdb
+	rm -f unittest_frontend unittest_frontend.exe unittest_frontend.obj unittest_frontend.pdb
 
 unittest-backend:
 	$(DC) -g -w -Isource -unittest -main source/dqbe/tokenize.d source/dqbe/parse.d source/dqbe/regalloc.d source/dqbe/codegen.d source/dqbe/wasm.d source/dqbe/sysv.d source/dqbe/win64.d source/dqbe/arm64_abi.d test/tmp_ext_all.d -of=unittest_backend
 	./unittest_backend
-	rm -f unittest_backend unittest_backend.obj unittest_backend.pdb
+	rm -f unittest_backend unittest_backend.exe unittest_backend.obj unittest_backend.pdb
 
 clean:
 	rm -f d2qbe d2qbe.exe dqbe dqbe.exe d2qbe-test-* *.o *.obj *.pdb *.di unittest_frontend unittest_frontend.exe unittest_backend unittest_backend.exe tmp tmp.exe tmp.s tmp_*.s tmp_*.wasm tmp_ldc_test* tmp_liveness_bug* tmp_dqbe_*
