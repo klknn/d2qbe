@@ -362,7 +362,7 @@ flowchart LR
 
 ---
 
-### 9.10 `opApply` / `opApplyReverse` Delegate-Based `foreach` Loops
+### 9.10 `opApply` / `opApplyReverse` Delegate-Based `foreach` Loops (Completed)
 * **Dependencies**: Phase 9.3 (`ref`), Phase 9.5 (`NK_foreach`), Phase 9.9 (Delegates & `scope` capturing lambdas).
 * **Syntax**: `foreach (x; custom_struct) { ... }` / `foreach (i, ref x; custom_struct)` calling `int opApply(scope int delegate(ref T) dg)`.
 * **Touch Points**:

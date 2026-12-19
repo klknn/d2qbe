@@ -281,6 +281,29 @@ bool has_range_primitive(Node* rng_lvar, const(char)* prim_name, bool allow_fiel
   return find_dot_ufcs(dot, is_infer, &is_mem) != null;
 }
 
+/// Looks up a struct's `opApply` or `opApplyReverse` method matching `expected_arity` loop vars.
+FunctionSymbol* find_opapply_fn(Type* agg_t, bool is_reverse, int expected_arity) {
+  if (!agg_t || !agg_t.name || agg_t.is_slice || agg_t.array_dims > 0) return null;
+  StructType* st = find_struct(agg_t.name);
+  if (!st) return null;
+  const(char)* method = "opApply";
+  if (is_reverse) method = "opApplyReverse";
+  char[256] target;
+  snprintf(&target[0], 256, "_D_struct_%s_%s", agg_t.name, method);
+  FunctionSymbol* fallback = null;
+  for (int i = 0; i < registered_functions_count; i++) {
+    FunctionSymbol* fs = &registered_functions[i];
+    if (strcmp(fs.unmangled_name, &target[0]) != 0) continue;
+    if (fs.num_params != 2) continue;
+    if (!is_delegate_type(&fs.params_types[1])) continue;
+    FnType* dg_ft = get_fn_type(fs.params_types[1].fn_type_id);
+    if (!dg_ft) continue;
+    if (dg_ft.num_params == expected_arity) return fs;
+    if (!fallback) fallback = fs;
+  }
+  return fallback;
+}
+
 /**
  * Recursively collects all local variables declared in a function AST.
  */
@@ -339,6 +362,12 @@ void collect_locals(Node* node) {
       return;
     }
 
+    bool is_rev = (node.val != 0);
+    int arity = (node.params[0] != null) ? 2 : 1;
+    if (find_opapply_fn(&agg_t, is_rev, arity) != null) {
+      return;
+    }
+
     // Range-based foreach / foreach_reverse
     if (node.params[0] != null) {
       error("index variable is not supported for range-based foreach");
@@ -350,7 +379,6 @@ void collect_locals(Node* node) {
     Node* rng_lvar = new_node(NodeKind.NK_lvar);
     rng_lvar.ident = node.params[1];
 
-    bool is_rev = (node.val != 0);
     const(char)* elem_prim = is_rev ? "back" : "front";
     const(char)* pop_prim = is_rev ? "popBack" : "popFront";
 

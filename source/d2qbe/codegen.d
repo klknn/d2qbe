@@ -1490,6 +1490,77 @@ void gen_foreach_array(Node* node, Type* agg_t) {
   printf("@forend%d\n", label_id);
 }
 
+/// Clones an `opApply` loop body, rewriting top-level `break` -> `return 1` and `continue` -> `return 0`.
+Node* rewrite_opapply_body(Node* n, bool in_nested_loop) {
+  if (!n) return null;
+  if (!in_nested_loop && n.kind == NodeKind.NK_break_) {
+    Node* r = new_node(NodeKind.NK_return_);
+    r.lhs = new_node_num(1);
+    return r;
+  }
+  if (!in_nested_loop && n.kind == NodeKind.NK_continue_) {
+    Node* r = new_node(NodeKind.NK_return_);
+    r.lhs = new_node_num(0);
+    return r;
+  }
+  Node* copy = cast(Node*) calloc(1, Node.sizeof);
+  *copy = *n;
+  bool next_nested = in_nested_loop || n.kind == NodeKind.NK_while_ ||
+                     n.kind == NodeKind.NK_do_while || n.kind == NodeKind.NK_for_ ||
+                     n.kind == NodeKind.NK_foreach || n.kind == NodeKind.NK_switch_;
+  if (n.kind == NodeKind.NK_block) {
+    copy.statements.value = null;
+    copy.statements.next = null;
+    NodeList* tail = &copy.statements;
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      tail = push_back(tail, rewrite_opapply_body(st.value, in_nested_loop));
+    }
+    return copy;
+  }
+  copy.lhs = rewrite_opapply_body(n.lhs, next_nested);
+  copy.rhs = rewrite_opapply_body(n.rhs, next_nested);
+  copy.cond = rewrite_opapply_body(n.cond, next_nested);
+  copy.then = rewrite_opapply_body(n.then, next_nested);
+  copy.else_ = rewrite_opapply_body(n.else_, next_nested);
+  copy.begin = rewrite_opapply_body(n.begin, next_nested);
+  copy.advance = rewrite_opapply_body(n.advance, next_nested);
+  return copy;
+}
+
+/// Emits a `foreach` / `foreach_reverse` loop backed by `opApply` / `opApplyReverse`.
+void gen_foreach_opapply(Node* node, Type* agg_t, FunctionSymbol* op_fn) {
+  FnType* dg_ft = get_fn_type(op_fn.params_types[1].fn_type_id);
+  Node* lam = new_node(NodeKind.NK_lambda);
+  if (node.params[0] != null) {
+    lam.val = 2;
+    lam.params[0] = node.params[0];
+    lam.params_types[0] = dg_ft.param_types[0];
+    lam.params[1] = node.ident;
+    lam.params_types[1] = dg_ft.param_types[1];
+  } else {
+    lam.val = 1;
+    lam.params[0] = node.ident;
+    lam.params_types[0] = dg_ft.param_types[0];
+  }
+  Node* wrapped = new_node(NodeKind.NK_block);
+  NodeList* tail = push_back(&wrapped.statements, rewrite_opapply_body(node.then, false));
+  Node* ret0 = new_node(NodeKind.NK_return_);
+  ret0.lhs = new_node_num(0);
+  push_back(tail, ret0);
+  lam.then = wrapped;
+
+  const(char)* method = "opApply";
+  if (node.val != 0) method = "opApplyReverse";
+  Node* dot = new_node(NodeKind.NK_dot);
+  dot.lhs = node.lhs;
+  dot.ident = make_fake_token(cast(char*) method);
+
+  Node* call = new_node(NodeKind.NK_funcall);
+  call.lhs = dot;
+  push_back(&call.args, lam);
+  gen_funcall_impl(call, true);
+}
+
 /// Emits an InputRange / BidirectionalRange QBE loop calling `.empty`, `.front`/`.back`, `.popFront`/`.popBack`.
 void gen_foreach_range(Node* node, Type* agg_t) {
   bool is_reverse = (node.val != 0);
@@ -2708,8 +2779,15 @@ int gen(Node* node) {
   if (node.kind == NodeKind.NK_foreach) {
     Type agg_t;
     get_expr_type(node.lhs, &agg_t);
-    if (agg_t.is_slice || agg_t.array_dims > 0) gen_foreach_array(node, &agg_t);
-    else gen_foreach_range(node, &agg_t);
+    int arity = (node.params[0] != null) ? 2 : 1;
+    FunctionSymbol* op_fn = find_opapply_fn(&agg_t, node.val != 0, arity);
+    if (op_fn != null) {
+      gen_foreach_opapply(node, &agg_t, op_fn);
+    } else if (agg_t.is_slice || agg_t.array_dims > 0) {
+      gen_foreach_array(node, &agg_t);
+    } else {
+      gen_foreach_range(node, &agg_t);
+    }
     return 0;
   }
   if (node.kind == NodeKind.NK_switch_) return gen_switch(node);
