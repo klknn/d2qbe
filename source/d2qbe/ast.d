@@ -990,13 +990,26 @@ struct NodeList {
   Node* value;
 }
 
+/// Zero-allocates a single instance of `T` on the heap (dogfooded template helper).
+T* alloc_one(T)() {
+  return cast(T*) calloc(1, T.sizeof);
+}
+
+/// Allocates a fresh `TK_eof` sentinel token.
+Token* make_eof_token() {
+  Token* eof_tok = alloc_one!Token();
+  eof_tok.kind = TokenKind.TK_eof;
+  eof_tok.str = cast(char*) "";
+  return eof_tok;
+}
+
 /**
  * Appends a node to the node list.
  * Returns: pointer to the next list node.
  */
 NodeList* push_back(NodeList* nl, Node* v) {
   nl.value = v;
-  nl.next = cast(NodeList*) calloc(1, NodeList.sizeof);
+  nl.next = alloc_one!NodeList();
   return nl.next;
 }
 

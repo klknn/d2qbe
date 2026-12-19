@@ -605,7 +605,7 @@ void skip_statement() {
 Node* parse_conditional_block(bool is_top_level, bool active) {
   Node* block = null;
   if (!is_top_level) {
-    block = cast(Node*) calloc(1, Node.sizeof);
+    block = alloc_one!Node();
     block.kind = NodeKind.NK_block;
   }
   NodeList* stmts = null;
@@ -728,7 +728,7 @@ Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) 
     if (curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
         strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
       if (val < 0) {
-        Token* neg = cast(Token*) calloc(1, Token.sizeof);
+        Token* neg = alloc_one!Token();
         neg.kind = TokenKind.TK_reserved;
         neg.str = cast(char*) "-";
         neg.len = 1;
@@ -741,7 +741,7 @@ Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) 
       snprintf(&buf[0], 32, "%d", abs_val);
       char* num_str = cast(char*) calloc(1, strlen(&buf[0]) + 1);
       strcpy(num_str, &buf[0]);
-      Token* nt = cast(Token*) calloc(1, Token.sizeof);
+      Token* nt = alloc_one!Token();
       nt.kind = TokenKind.TK_num;
       nt.val = abs_val;
       nt.str = num_str;
@@ -750,7 +750,7 @@ Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) 
       if (prev) prev.next = nt;
       prev = nt;
     } else {
-      Token* cp = cast(Token*) calloc(1, Token.sizeof);
+      Token* cp = alloc_one!Token();
       cp.kind = curr.kind;
       cp.str = curr.str;
       cp.len = curr.len;
@@ -774,7 +774,7 @@ Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_v
       snprintf(&buf[0], 32, "%d", idx_val);
       char* nstr = cast(char*) calloc(1, strlen(&buf[0]) + 1);
       strcpy(nstr, &buf[0]);
-      Token* nt = cast(Token*) calloc(1, Token.sizeof);
+      Token* nt = alloc_one!Token();
       nt.kind = TokenKind.TK_num;
       nt.str = nstr;
       nt.len = cast(int) strlen(nstr);
@@ -787,7 +787,7 @@ Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_v
     if (var_tok && curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
         strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
       for (Token* vt = val_tokens; vt; vt = vt.next) {
-        Token* ct = cast(Token*) calloc(1, Token.sizeof);
+        Token* ct = alloc_one!Token();
         ct.kind = vt.kind;
         ct.str = vt.str;
         ct.len = vt.len;
@@ -798,7 +798,7 @@ Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_v
       }
       continue;
     }
-    Token* nt = cast(Token*) calloc(1, Token.sizeof);
+    Token* nt = alloc_one!Token();
     nt.kind = curr.kind;
     nt.str = curr.str;
     nt.len = curr.len;
@@ -1026,7 +1026,7 @@ Node* parse_static_foreach(bool is_top_level) {
  * Creates a new AST node of the given kind.
  */
 Node* new_node(NodeKind kind) {
-  Node* node = cast(Node*) calloc(1, Node.sizeof);
+  Node* node = alloc_one!Node();
   node.kind = kind;
   return node;
 }
@@ -1141,7 +1141,7 @@ Node* parse_type_expr() {
     return primary();
   }
   Node* node = new_node(NodeKind.NK_funcall);
-  Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
+  Token* fn_tok = alloc_one!Token();
   fn_tok.kind = TokenKind.TK_identifier;
   if (find_struct(t.name)) {
     node.type = t;
@@ -1224,9 +1224,7 @@ Node* parse_ident_primary(Token* tok) {
         error_at(final_tok.str, "sequence index out of bounds");
       }
       Token* itoks = template_arg_to_tokens(&seq.arg_items[sidx]);
-      Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
-      eof_tok.kind = TokenKind.TK_eof;
-      eof_tok.str = cast(char*) "";
+      Token* eof_tok = make_eof_token();
       if (itoks) {
         Token* itail = itoks;
         while (itail.next) itail = itail.next;
@@ -1235,10 +1233,9 @@ Node* parse_ident_primary(Token* tok) {
         itoks = eof_tok;
       }
       Token* saved = token;
+      scope(exit) token = saved;
       token = itoks;
-      Node* res = expr();
-      token = saved;
-      return res;
+      return expr();
     }
   }
   Node* node = new_node(NodeKind.NK_lvar);
@@ -1304,7 +1301,7 @@ Node* parse_postfix(Node* node) {
     } else if (consume(".")) {
       Token* mem_tok;
       if (consume("sizeof")) {
-        mem_tok = cast(Token*) calloc(1, Token.sizeof);
+        mem_tok = alloc_one!Token();
         mem_tok.kind = TokenKind.TK_identifier;
         mem_tok.str = cast(char*) "sizeof";
         mem_tok.len = 6;
@@ -1478,9 +1475,7 @@ Token* eval_mixin_tokens() {
   TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
   int subst_count = prepare_variadic_subst_args(tmpl, &args[0], arg_count, &subst_args[0]);
   Token* toks = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &subst_args[0], subst_count, null);
-  Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
-  eof_tok.kind = TokenKind.TK_eof;
-  eof_tok.str = cast(char*) "";
+  Token* eof_tok = make_eof_token();
   if (!toks) return eof_tok;
   Token* tail = toks;
   while (tail.next) tail = tail.next;
@@ -1722,66 +1717,38 @@ Node* unary() {
   return primary();
 }
 
+/// Lowers a binary operator expression via struct `opBinary`/`opBinaryRight` if applicable, else builds `kind`.
+Node* make_binop_or_struct_op(const(char)* op_str, NodeKind kind, Node* lhs, Node* rhs) {
+  Node* op_call = try_lower_struct_op("opBinary", op_str, lhs, rhs);
+  if (!op_call) op_call = try_lower_struct_op("opBinaryRight", op_str, rhs, lhs);
+  return op_call ? op_call : new_node_binop(kind, lhs, rhs);
+}
+
 /**
- * Parses a multiplicative expression (*, /).
- * EBNF: mul = unary ("*" unary | "/" unary)*
+ * Parses a multiplicative expression (*, /, %).
+ * EBNF: mul = unary ("*" unary | "/" unary | "%" unary)*
  */
 Node* parse_mul() {
   Node* node = unary();
   for (;;) {
-    if (consume("*")) {
-      Node* rhs = unary();
-      Node* op_call = try_lower_struct_op("opBinary", "*", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "*", rhs, node);
-      if (op_call) { node = op_call; continue; }
-      node = new_node_binop(NodeKind.NK_mul, node, rhs);
-    }
-    else if (consume("/")) {
-      Node* rhs = unary();
-      Node* op_call = try_lower_struct_op("opBinary", "/", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "/", rhs, node);
-      if (op_call) { node = op_call; continue; }
-      node = new_node_binop(NodeKind.NK_div, node, rhs);
-    }
-    else if (consume("%")) {
-      Node* rhs = unary();
-      Node* op_call = try_lower_struct_op("opBinary", "%", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "%", rhs, node);
-      if (op_call) { node = op_call; continue; }
-      node = new_node_binop(NodeKind.NK_mod, node, rhs);
-    }
-    else {
-      return node;
-    }
+    if (consume("*")) node = make_binop_or_struct_op("*", NodeKind.NK_mul, node, unary());
+    else if (consume("/")) node = make_binop_or_struct_op("/", NodeKind.NK_div, node, unary());
+    else if (consume("%")) node = make_binop_or_struct_op("%", NodeKind.NK_mod, node, unary());
+    else return node;
   }
 }
 
 /**
- * Parses an additive expression (+, -).
- * EBNF: add = mul ("+" mul | "-" mul)*
+ * Parses an additive expression (+, -, ~).
+ * EBNF: add = mul ("+" mul | "-" mul | "~" mul)*
  */
 Node* parse_add() {
   Node* node = parse_mul();
   for (;;) {
-    if (consume("+")) {
-      Node* rhs = parse_mul();
-      Node* op_call = try_lower_struct_op("opBinary", "+", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "+", rhs, node);
-      if (op_call) { node = op_call; continue; }
-      node = new_node_binop(NodeKind.NK_add, node, rhs);
-    }
-    else if (consume("-")) {
-      Node* rhs = parse_mul();
-      Node* op_call = try_lower_struct_op("opBinary", "-", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "-", rhs, node);
-      if (op_call) { node = op_call; continue; }
-      node = new_node_binop(NodeKind.NK_sub, node, rhs);
-    }
+    if (consume("+")) node = make_binop_or_struct_op("+", NodeKind.NK_add, node, parse_mul());
+    else if (consume("-")) node = make_binop_or_struct_op("-", NodeKind.NK_sub, node, parse_mul());
     else if (consume("~")) {
       Node* rhs = parse_mul();
-      Node* op_call = try_lower_struct_op("opBinary", "~", node, rhs);
-      if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "~", rhs, node);
-      if (op_call) { node = op_call; continue; }
       if (node.kind == NodeKind.NK_str_literal && rhs.kind == NodeKind.NK_str_literal &&
           node.ident && rhs.ident) {
         int llen = node.ident.len;
@@ -1792,11 +1759,10 @@ Node* parse_add() {
         Node* folded = new_node(NodeKind.NK_str_literal);
         folded.ident = make_synth_token(TokenKind.TK_str_literal, sbuf);
         node = folded;
-        continue;
+      } else {
+        node = make_binop_or_struct_op("~", NodeKind.NK_cat, node, rhs);
       }
-      node = new_node_binop(NodeKind.NK_cat, node, rhs);
-    }
-    else {
+    } else {
       return node;
     }
   }
@@ -2063,7 +2029,7 @@ Node* parse_assign() {
       memcpy(&base_op[0], &op_buf[0], len - 1);
       base_op[len - 1] = 0;
       if (lhs.kind == NodeKind.NK_index) {
-        Node* iop_call = try_lower_struct_op2("opIndexOpAssign", &base_op[0], lhs.lhs, rhs, lhs.rhs);
+        Node* iop_call = try_lower_struct_op("opIndexOpAssign", &base_op[0], lhs.lhs, rhs, lhs.rhs);
         if (iop_call) return iop_call;
       }
       Node* op_call = try_lower_struct_op("opOpAssign", &base_op[0], lhs, rhs);
@@ -2076,7 +2042,7 @@ Node* parse_assign() {
   if (consume("=")) {
     Node* rhs = parse_assign();
     if (lhs.kind == NodeKind.NK_index) {
-      Node* ia_call = try_lower_struct_op2("opIndexAssign", null, lhs.lhs, rhs, lhs.rhs);
+      Node* ia_call = try_lower_struct_op("opIndexAssign", null, lhs.lhs, rhs, lhs.rhs);
       if (ia_call) return ia_call;
       Node* idx_ref = try_lower_struct_op("opIndex", null, lhs.lhs, lhs.rhs);
       if (idx_ref) return new_node_binop(NodeKind.NK_assign, idx_ref, rhs);
@@ -2220,7 +2186,7 @@ char* make_unique_name(const(char)* base) {
 }
 
 Token* make_fake_token(const(char)* name) {
-  Token* t = cast(Token*) calloc(1, Token.sizeof);
+  Token* t = alloc_one!Token();
   t.kind = TokenKind.TK_identifier;
   t.str = cast(char*) name;
   t.len = cast(int) strlen(name);
@@ -2418,7 +2384,7 @@ unittest {
  * EBNF: stmt = expr ";" | "{" stmt* "}" | "if" "(" expr ")" stmt ("else" stmt)? | "while" "(" expr ")" stmt | "for" "(" expr? ";" expr? ";" expr? ")" stmt | "return" expr ";" | Type ident ( "=" expr )? ";"
  */
 Node* new_empty_block() {
-  Node* dummy = cast(Node*) calloc(1, Node.sizeof);
+  Node* dummy = alloc_one!Node();
   dummy.kind = NodeKind.NK_block;
   return dummy;
 }
@@ -2751,7 +2717,7 @@ Token* clone_token_range(Token* start, Token* end, Token** out_tail) {
   Token* head = null;
   Token* prev = null;
   for (Token* c = start; c && c != end; c = c.next) {
-    Token* t = cast(Token*) calloc(1, Token.sizeof);
+    Token* t = alloc_one!Token();
     t.kind = c.kind;
     t.str = c.str;
     t.len = c.len;
@@ -2766,7 +2732,7 @@ Token* clone_token_range(Token* start, Token* end, Token** out_tail) {
 
 /// Allocates a single synthetic token with the given kind and text.
 Token* make_synth_token(TokenKind kind, const(char)* text) {
-  Token* t = cast(Token*) calloc(1, Token.sizeof);
+  Token* t = alloc_one!Token();
   t.kind = kind;
   t.str = cast(char*) text;
   t.len = cast(int) strlen(text);
@@ -2860,7 +2826,7 @@ void parse_struct_or_union(bool is_union) {
       char* mangled_name = cast(char*) calloc(1, strlen(&mangled[0]) + 1);
       strcpy(mangled_name, &mangled[0]);
       
-      Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
+      Token* fn_tok = alloc_one!Token();
       fn_tok.kind = TokenKind.TK_identifier;
       fn_tok.str = mangled_name;
       fn_tok.len = cast(int) strlen(mangled_name);
@@ -2884,7 +2850,7 @@ void parse_struct_or_union(bool is_union) {
       char* mangled_name = cast(char*) calloc(1, strlen(&mangled[0]) + 1);
       strcpy(mangled_name, &mangled[0]);
       
-      Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
+      Token* fn_tok = alloc_one!Token();
       fn_tok.kind = TokenKind.TK_identifier;
       fn_tok.str = mangled_name;
       fn_tok.len = cast(int) strlen(mangled_name);
@@ -2912,7 +2878,7 @@ void parse_struct_or_union(bool is_union) {
       char* mangled_name = cast(char*) calloc(1, strlen(&mangled[0]) + 1);
       strcpy(mangled_name, &mangled[0]);
       
-      Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
+      Token* fn_tok = alloc_one!Token();
       fn_tok.kind = TokenKind.TK_identifier;
       fn_tok.str = mangled_name;
       fn_tok.len = cast(int) strlen(mangled_name);
@@ -3233,7 +3199,7 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   expect("(");
   int i = 0;
   if (struct_name) {
-    Token* this_tok = cast(Token*) calloc(1, Token.sizeof);
+    Token* this_tok = alloc_one!Token();
     this_tok.kind = TokenKind.TK_identifier;
     this_tok.str = cast(char*) "this";
     this_tok.len = 4;
@@ -3518,7 +3484,7 @@ void parse_top_level() {
     return;
   }
   if (is_shorthand_fn_template(token)) {
-    parse_shorthand_fn_template(null);
+    parse_shorthand_fn_template();
     return;
   }
   
