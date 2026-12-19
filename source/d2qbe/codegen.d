@@ -1208,8 +1208,28 @@ int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
   return 0;
 }
 
+/// Boxes a string literal AST node into a stack-allocated D slice `{len, ptr}`.
+int emit_str_literal_slice(Node* str_node) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int sid = add_string_literal(str_node.ident);
+  int slot = next_reg();
+  printf("  %%t%d =%c alloc%d %d\n", slot, at, psz, psz * 2);
+  set_reg_type(slot, at);
+  printf("  store%c %d, %%t%d\n", at, cast(int) strlen(string_pool[sid]), slot);
+  int ptr_slot = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", ptr_slot, at, slot, psz);
+  set_reg_type(ptr_slot, at);
+  int sreg = next_reg();
+  printf("  %%t%d =%c copy $str%d\n", sreg, at, sid);
+  set_reg_type(sreg, at);
+  printf("  store%c %%t%d, %%t%d\n", at, sreg, ptr_slot);
+  return slot;
+}
+
 /// Evaluates a single function call argument, handling `ref`, struct-by-value, and conversions.
 int gen_funcall_arg(Node* arg_node, Type* pt) {
+  if (pt) arg_node = unwrap_alias_this(arg_node, pt);
   if (pt && pt.is_ref) {
     return gen_addr(arg_node);
   }
@@ -1221,6 +1241,9 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
     return gen_addr(arg_node);
   }
   if (pt && (pt.is_slice || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null))) {
+    if (pt.is_slice && arg_node.kind == NodeKind.NK_str_literal) {
+      return emit_str_literal_slice(arg_node);
+    }
     if (arg_node.kind == NodeKind.NK_slice || arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary) {
       return gen(arg_node);
     }
@@ -1800,6 +1823,21 @@ void emit_struct_default_init(StructType* st, int base_addr) {
   }
 }
 
+/// If `src` evaluates to a struct defining `alias this` and `dst_t` is a different type, wraps `src` in `src.<alias_this>`.
+Node* unwrap_alias_this(Node* src, Type* dst_t) {
+  if (!src || !dst_t || !dst_t.name) return src;
+  Type st_t;
+  get_expr_type(src, &st_t);
+  if (st_t.ptr_depth != 0 || st_t.array_dims != 0 || st_t.is_slice || !st_t.name) return src;
+  if (strcmp(st_t.name, dst_t.name) == 0 && dst_t.ptr_depth == 0 && dst_t.array_dims == 0 && !dst_t.is_slice) return src;
+  StructType* st = find_struct(st_t.name);
+  if (!st || !st.alias_this_member) return src;
+  Node* dot = new_node(NodeKind.NK_dot);
+  dot.lhs = src;
+  dot.ident = make_synth_token(TokenKind.TK_identifier, st.alias_this_member);
+  return dot;
+}
+
 int gen_var_decl(Node* node) {
     if (node.is_static) {
       return 0;
@@ -1841,7 +1879,9 @@ int gen_var_decl(Node* node) {
       int lhs_addr = gen_addr(&lvar_node);
       if ((t.ptr_depth == 0 && find_struct(t.name)) || t.is_slice) {
         int rhs_addr;
-        if (node.lhs.kind == NodeKind.NK_slice || node.lhs.kind == NodeKind.NK_ternary || node.lhs.kind == NodeKind.NK_funcall) {
+        if (t.is_slice && node.lhs.kind == NodeKind.NK_str_literal) {
+          rhs_addr = emit_str_literal_slice(node.lhs);
+        } else if (node.lhs.kind == NodeKind.NK_slice || node.lhs.kind == NodeKind.NK_ternary || node.lhs.kind == NodeKind.NK_funcall) {
           rhs_addr = gen(node.lhs);
         } else {
           rhs_addr = gen_addr(node.lhs);
@@ -1868,7 +1908,7 @@ int gen_var_decl(Node* node) {
         }
         return rhs_addr;
       } else {
-        int rhs = gen(node.lhs);
+        int rhs = gen(unwrap_alias_this(node.lhs, &t));
         emit_store(rhs, lhs_addr, &t);
         return rhs;
       }
@@ -1966,7 +2006,8 @@ int gen_cast(Node* node) {
 /// Emits active RAII/`scope(exit)` cleanups followed by the QBE `ret` instruction.
 int gen_return(Node* node) {
     if (node.lhs) {
-      int lhs = current_fn.return_type.is_ref ? gen_addr(node.lhs) : gen(node.lhs);
+      Node* ret_expr = current_fn.return_type.is_ref ? node.lhs : unwrap_alias_this(node.lhs, &current_fn.return_type);
+      int lhs = current_fn.return_type.is_ref ? gen_addr(ret_expr) : gen(ret_expr);
       char lhs_type = get_reg_type(lhs);
       char fn_ret_type = qbe_type_for_type(&current_fn.return_type);
       if (fn_ret_type == 'l' && lhs_type == 'w') {
@@ -2019,18 +2060,34 @@ int gen_return(Node* node) {
     }
 }
 
-/// Emits the QBE dispatch chain and body for a `switch` statement.
+/// Emits the QBE dispatch chain and body for an integer or string `switch` statement.
 int gen_switch(Node* node) {
     int label_id = next_reg();
-    int cond = gen(node.lhs);
+    Type cond_t;
+    get_expr_type(node.lhs, &cond_t);
+    int cond;
+    if (cond_t.is_slice) {
+      if (node.lhs.kind == NodeKind.NK_str_literal) cond = emit_str_literal_slice(node.lhs);
+      else if (node.lhs.kind == NodeKind.NK_slice || node.lhs.kind == NodeKind.NK_funcall || node.lhs.kind == NodeKind.NK_ternary) cond = gen(node.lhs);
+      else cond = gen_addr(node.lhs);
+    } else {
+      cond = gen(node.lhs);
+    }
     
     int[100] case_vals;
+    const(Token)*[100] case_strs;
     int case_count = 0;
     bool has_default = false;
     
     if (node.rhs && node.rhs.kind == NodeKind.NK_block) {
       for (NodeList* curr = &node.rhs.statements; curr && curr.value; curr = curr.next) {
         if (curr.value.kind == NodeKind.NK_case_) {
+          if (curr.value.ident != null) {
+            curr.value.val = case_count;
+            case_strs[case_count] = curr.value.ident;
+          } else {
+            case_strs[case_count] = null;
+          }
           case_vals[case_count] = curr.value.val;
           case_count++;
         } else if (curr.value.kind == NodeKind.NK_default_) {
@@ -2039,9 +2096,31 @@ int gen_switch(Node* node) {
       }
     }
     
+    char at = qbe_address_type();
     for (int i = 0; i < case_count; i++) {
       int comp = next_reg();
-      printf("  %%t%d =w ceqw %%t%d, %d\n", comp, cond, case_vals[i]);
+      if (case_strs[i] != null) {
+        int sid = add_string_literal(case_strs[i]);
+        int sreg = next_reg();
+        printf("  %%t%d =%c copy $str%d\n", sreg, at, sid);
+        set_reg_type(sreg, at);
+        int cmp_res = next_reg();
+        if (cond_t.is_slice) {
+          int ptr_off = next_reg();
+          printf("  %%t%d =%c add %%t%d, %d\n", ptr_off, at, cond, target_pointer_size());
+          set_reg_type(ptr_off, at);
+          int sptr = next_reg();
+          printf("  %%t%d =%c load%c %%t%d\n", sptr, at, at, ptr_off);
+          set_reg_type(sptr, at);
+          printf("  %%t%d =w call $strcmp(%c %%t%d, %c %%t%d)\n", cmp_res, at, sptr, at, sreg);
+        } else {
+          printf("  %%t%d =w call $strcmp(%c %%t%d, %c %%t%d)\n", cmp_res, at, cond, at, sreg);
+        }
+        set_reg_type(cmp_res, 'w');
+        printf("  %%t%d =w ceqw %%t%d, 0\n", comp, cmp_res);
+      } else {
+        printf("  %%t%d =w ceqw %%t%d, %d\n", comp, cond, case_vals[i]);
+      }
       set_reg_type(comp, 'w');
       
       int branch_label = next_reg();

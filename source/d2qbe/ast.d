@@ -130,6 +130,7 @@ struct StructType {
   int size;
   int alignment;
   bool is_union;
+  const(char)* alias_this_member;
 }
 
 StructType[MAX_STRUCTS] registered_structs;
@@ -762,6 +763,7 @@ void parse_module_decl() {
     int name_len = cast(int) (last_tok.str + last_tok.len - start_tok.str);
     char* mod_name = cast(char*) calloc(1, name_len + 1);
     memcpy(mod_name, start_tok.str, name_len);
+    current_module_name = mod_name;
     if (!has_parsed_module(mod_name)) {
       register_parsed_module(mod_name);
     }
@@ -1044,6 +1046,32 @@ void add_to_code(Node* n) {
   code[code_count++] = n;
 }
 
+const(char)* current_source_file = "";
+const(char)* current_module_name = "";
+const(char)* current_function_name = "";
+
+/// Computes the 1-based line number of `loc` within `user_input`.
+int compute_line_number(const(char)* loc) {
+  if (!user_input || !loc) return 1;
+  int total_len = cast(int) strlen(user_input);
+  if (loc < user_input || loc > user_input + total_len) return 1;
+  int line = 1;
+  for (const(char)* p = user_input; p < loc; p++) {
+    if (*p == '\n') line++;
+  }
+  return line;
+}
+
+struct WithStruct {
+  Token* var_tok;
+  StructType* st;
+}
+
+EnumInfo*[16] active_with_enums;
+int active_with_enums_count = 0;
+WithStruct[16] active_with_structs;
+int active_with_structs_count = 0;
+
 /// Resets all global AST and symbol tables to a clean initial state.
 void reset_ast_state() {
   init_types();
@@ -1061,6 +1089,8 @@ void reset_ast_state() {
   registered_fn_types_count = 0;
   constants_count = 0;
   parsed_modules_count = 0;
+  active_with_enums_count = 0;
+  active_with_structs_count = 0;
   code_count = 0;
   code[0] = null;
 }

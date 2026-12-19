@@ -275,6 +275,52 @@ struct DefaultCfg {
   const(char)* host = "local" ~ "host";
 }
 
+// Phase C1: __LINE__, __FILE__, __FUNCTION__, final switch, with (enum & struct), alias this
+int curLineHelper() {
+  return __LINE__;
+}
+
+const(char)* curFnName() {
+  return __FUNCTION__;
+}
+
+enum Color {
+  Red = 1,
+  Green = 2,
+  Blue = 4,
+}
+
+int colorScore(Color c) {
+  final switch (c) {
+    case Color.Red: return 10;
+    case Color.Green: return 20;
+    case Color.Blue: return 42;
+  }
+}
+
+struct Meters {
+  int val;
+  alias val this;
+}
+
+int unwrapMeters(Meters m) {
+  return m;
+}
+
+struct PointBox {
+  Vec2 pt;
+  alias pt this;
+}
+
+int opCodeOf(string name) {
+  switch (name) {
+    case "add": return 1;
+    case "sub": return 2;
+    case "mul": return 42;
+    default: return -1;
+  }
+}
+
 struct MyTagStruct { int x; }
 union MyTagUnion { int a; float b; }
 
@@ -471,6 +517,36 @@ extern (C) int main() {
   assert(dcfg.port == 8080);
   assert(!dcfg.verbose);
   assert(strcmp(dcfg.host, "localhost") == 0);
+
+  // __LINE__, __FILE__, __FUNCTION__, final switch, with, alias this
+  assert(curLineHelper() > 200);
+  assert(strlen(__FILE__) > 0);
+  assert(strlen(curFnName()) > 0);
+  assert(colorScore(Color.Blue) == 42);
+  with (Color) {
+    assert(Red + Green + Blue == 7);
+  }
+  Vec2 wv = Vec2(1, 2);
+  with (wv) {
+    x = 20;
+    y = 22;
+  }
+  assert(wv.x + wv.y == 42);
+
+  Meters mt;
+  mt.val = 42;
+  int mval = mt;
+  assert(mval == 42);
+  assert(unwrapMeters(mt) == 42);
+  PointBox pb;
+  pb.pt = Vec2(10, 32);
+  assert(pb.x + pb.y == 42);
+
+  // String literal switch
+  assert(opCodeOf("add") == 1);
+  assert(opCodeOf("sub") == 2);
+  assert(opCodeOf("mul") == 42);
+  assert(opCodeOf("other") == -1);
 
   printf("Advanced template tests passed!\n");
   return 0;

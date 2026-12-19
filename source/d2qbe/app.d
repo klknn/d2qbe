@@ -38,6 +38,7 @@ int main(int argc, char** argv) {
   char* input_str = argv[input_index];
   void* f_in = fopen(argv[input_index], "r");
   if (f_in) {
+    current_source_file = argv[input_index];
     fseek(f_in, 0, 2);
     int size = cast(int) ftell(f_in);
     fseek(f_in, 0, 0);
@@ -46,6 +47,8 @@ int main(int argc, char** argv) {
     buf[read_bytes] = 0;
     fclose(f_in);
     input_str = buf;
+  } else {
+    current_source_file = "<input>";
   }
 
   user_input = input_str;

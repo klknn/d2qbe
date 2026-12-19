@@ -937,6 +937,10 @@ int score_type_match(Type* arg_t, Type* param_t, bool is_lval) {
       }
       return 2;
     }
+    if (arg_t.ptr_depth == 1 && arg_t.name && param_t.name &&
+        strcmp(arg_t.name, "char") == 0 && strcmp(param_t.name, "char") == 0) {
+      return 2;
+    }
     return 999;
   }
   if (param_t.ptr_depth > 0) {

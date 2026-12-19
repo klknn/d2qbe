@@ -1166,10 +1166,69 @@ Node* parse_type_expr() {
 }
 
 
-/// Parses an identifier-led primary expression (constant, template call, function call, or variable).
+/// Parses an identifier-led primary expression (special token, constant, `with` member, template call, function call, or variable).
 Node* parse_ident_primary(Token* tok) {
+  if (tok_eq(tok, "__LINE__")) return new_node_num(compute_line_number(tok.str));
+  if (tok_eq(tok, "__FILE__")) {
+    Node* s = new_node(NodeKind.NK_str_literal);
+    s.ident = make_synth_token(TokenKind.TK_str_literal, current_source_file);
+    return s;
+  }
+  if (tok_eq(tok, "__MODULE__")) {
+    Node* s = new_node(NodeKind.NK_str_literal);
+    s.ident = make_synth_token(TokenKind.TK_str_literal, current_module_name);
+    return s;
+  }
+  if (tok_eq(tok, "__FUNCTION__")) {
+    Node* s = new_node(NodeKind.NK_str_literal);
+    s.ident = make_synth_token(TokenKind.TK_str_literal, current_function_name);
+    return s;
+  }
+
   int const_val;
   if (lookup_constant(tok, &const_val)) return new_node_num(const_val);
+
+  for (int wi = active_with_enums_count - 1; wi >= 0; wi--) {
+    EnumInfo* ei = active_with_enums[wi];
+    for (int mi = 0; mi < ei.member_count; mi++) {
+      if (strlen(ei.member_names[mi]) == tok.len && strncmp(ei.member_names[mi], tok.str, tok.len) == 0) {
+        return new_node_num(ei.member_vals[mi]);
+      }
+    }
+  }
+  if (active_with_structs_count > 0 && !is_token("!")) {
+    Type dummy_vt;
+    if (!find_parse_var(tok, &dummy_vt)) {
+      for (int wi = active_with_structs_count - 1; wi >= 0; wi--) {
+        StructType* wst = active_with_structs[wi].st;
+        bool found_m = (find_member(wst, tok) != null);
+        if (!found_m) {
+          char[256] mk;
+          snprintf(&mk[0], 256, "_D_struct_%s_%.*s", wst.name, tok.len, tok.str);
+          if (find_template(&mk[0]) != null) found_m = true;
+          else {
+            for (int fi = 0; fi < registered_functions_count; fi++) {
+              if (strcmp(registered_functions[fi].unmangled_name, &mk[0]) == 0) { found_m = true; break; }
+            }
+          }
+        }
+        if (found_m) {
+          Node* base_v = new_node(NodeKind.NK_lvar);
+          base_v.ident = active_with_structs[wi].var_tok;
+          Node* dot = new_node(NodeKind.NK_dot);
+          dot.lhs = base_v;
+          dot.ident = tok;
+          if (consume("(")) {
+            Node* call = new_node(NodeKind.NK_funcall);
+            call.lhs = dot;
+            parse_call_args(call);
+            return call;
+          }
+          return dot;
+        }
+      }
+    }
+  }
 
   TupleParam* tp = find_tuple_param(tok);
   if (tp) {
@@ -1332,6 +1391,29 @@ Node* parse_postfix(Node* node) {
       Node* dot_node = new_node(NodeKind.NK_dot);
       dot_node.lhs = node;
       dot_node.ident = mem_tok;
+      // Forward through `alias this` if receiver is a struct without this member/method directly
+      if (!tok_eq(mem_tok, "sizeof") && !tok_eq(mem_tok, "alignof") && !tok_eq(mem_tok, "init")) {
+        Type at_rt;
+        if (infer_expr_type(node, &at_rt) && at_rt.ptr_depth <= 1 && at_rt.array_dims == 0 && !at_rt.is_slice) {
+          StructType* at_st = find_struct(at_rt.name);
+          if (at_st && at_st.alias_this_member != null && find_member(at_st, mem_tok) == null) {
+            char[256] mk;
+            snprintf(&mk[0], 256, "_D_struct_%s_%.*s", at_st.name, mem_tok.len, mem_tok.str);
+            bool has_direct_fn = (find_template(&mk[0]) != null);
+            if (!has_direct_fn) {
+              for (int fi = 0; fi < registered_functions_count; fi++) {
+                if (strcmp(registered_functions[fi].unmangled_name, &mk[0]) == 0) { has_direct_fn = true; break; }
+              }
+            }
+            if (!has_direct_fn) {
+              Node* inner_dot = new_node(NodeKind.NK_dot);
+              inner_dot.lhs = node;
+              inner_dot.ident = make_synth_token(TokenKind.TK_identifier, at_st.alias_this_member);
+              dot_node.lhs = inner_dot;
+            }
+          }
+        }
+      }
       bool method_had_bang = false;
       TemplateArg[MAX_TEMPLATE_PARAMS] m_expl_args;
       int m_expl_count = 0;
@@ -2669,17 +2751,52 @@ Node* stmt() {
     if (!consume(";")) { node.lhs = expr(); expect(";"); }
     return node;
   }
+  if (tok_eq(token, "final") && token.next && tok_eq(token.next, "switch")) {
+    token = token.next.next;
+    return parse_switch_stmt();
+  }
+  if (tok_eq(token, "with") && token.next && tok_eq(token.next, "(")) {
+    token = token.next;
+    expect("(");
+    bool pushed_enum = false;
+    bool pushed_struct = false;
+    if (token.kind == TokenKind.TK_identifier && token.next && tok_eq(token.next, ")")) {
+      Token* wtok = consume_ident();
+      EnumInfo* wei = find_enum(dup_tok_str(wtok));
+      if (wei && active_with_enums_count < 16) {
+        active_with_enums[active_with_enums_count++] = wei;
+        pushed_enum = true;
+      } else {
+        Type wvt;
+        if (find_parse_var(wtok, &wvt)) {
+          StructType* wst = find_struct(wvt.name);
+          if (wst && active_with_structs_count < 16) {
+            active_with_structs[active_with_structs_count].var_tok = wtok;
+            active_with_structs[active_with_structs_count].st = wst;
+            active_with_structs_count++;
+            pushed_struct = true;
+          }
+        }
+      }
+    } else {
+      expr();
+    }
+    expect(")");
+    scope(exit) {
+      if (pushed_enum) active_with_enums_count--;
+      if (pushed_struct) active_with_structs_count--;
+    }
+    return stmt();
+  }
   if (consume("switch")) return parse_switch_stmt();
   if (consume("case")) {
     Node* node = new_node(NodeKind.NK_case_);
-    int val;
-    Token* tok = consume_ident();
-    if (tok) {
-      if (!lookup_constant(tok, &val)) error_at(tok.str, "unknown case constant");
+    if (token.kind == TokenKind.TK_str_literal) {
+      node.ident = token;
+      token = token.next;
     } else {
-      val = expect_number();
+      node.val = eval_const_expr(expr());
     }
-    node.val = val;
     expect(":");
     return node;
   }
@@ -2791,6 +2908,7 @@ void parse_struct_or_union(bool is_union) {
   st.size = 0;
   st.alignment = 1;
   st.is_union = is_union;
+  st.alias_this_member = null;
   
   expect("{");
   while (!consume("}")) {
@@ -2805,6 +2923,25 @@ void parse_struct_or_union(bool is_union) {
         token = mix_toks;
       }
       continue;
+    }
+    if (is_token("alias")) {
+      if (token.next && tok_eq(token.next, "this")) {
+        consume("alias");
+        consume("this");
+        expect("=");
+        Token* at_mem = expect_ident();
+        expect(";");
+        st.alias_this_member = dup_tok_str(at_mem);
+        continue;
+      }
+      if (token.next && token.next.next && tok_eq(token.next.next, "this")) {
+        consume("alias");
+        Token* at_mem = expect_ident();
+        expect("this");
+        expect(";");
+        st.alias_this_member = dup_tok_str(at_mem);
+        continue;
+      }
     }
     if (is_token("this")) {
       consume("this");
@@ -3325,6 +3462,9 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
         register_parse_local(pname, &node.params_types[p]);
       }
     }
+    const(char)* saved_fn_name = current_function_name;
+    current_function_name = original_name;
+    scope(exit) current_function_name = saved_fn_name;
     node.then = stmt();
     node.is_decl_only = false;
   }
@@ -3598,7 +3738,15 @@ void parse_import_decl() {
   
   Token* saved_token = token;
   char* saved_user_input = user_input;
-  
+  const(char)* saved_file = current_source_file;
+  const(char)* saved_mod = current_module_name;
+  scope(exit) {
+    token = saved_token;
+    user_input = saved_user_input;
+    current_source_file = saved_file;
+    current_module_name = saved_mod;
+  }
+  current_source_file = path;
   user_input = content;
   token = tokenize(content);
   
@@ -3610,9 +3758,6 @@ void parse_import_decl() {
       parse_top_level();
     }
   }
-  
-  token = saved_token;
-  user_input = saved_user_input;
 }
 
 unittest {
