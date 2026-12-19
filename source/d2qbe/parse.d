@@ -1103,10 +1103,41 @@ Node* parse_type_expr() {
     }
     error_at(token.str, "unknown type property");
   }
+  if (token.kind == TokenKind.TK_identifier && token.next && tok_eq(token.next, "!")) {
+    char* bname = dup_tok_str(token);
+    if (find_template(bname) != null) {
+      Token* cp = token;
+      token = token.next.next; // past `!`
+      TemplateArg[MAX_TEMPLATE_PARAMS] expl_args;
+      int expl_count = parse_template_args(&expl_args[0]);
+      if (!match_template_overload(bname, &expl_args[0], expl_count) && is_token("(")) {
+        Node* pnode = new_node(NodeKind.NK_funcall);
+        expect("(");
+        parse_call_args(pnode);
+        char* ifti_name = try_instantiate_ifti(bname, pnode, &expl_args[0], expl_count);
+        if (!ifti_name) error("no matching template overload for instantiation");
+        pnode.ident = make_synth_token(TokenKind.TK_identifier, ifti_name);
+        return pnode;
+      }
+      token = cp;
+    }
+  }
   Type t;
   parse_type(&t);
   if (!is_token("(")) {
+    int cval = 0;
+    Token ct;
+    ct.str = cast(char*) t.name;
+    ct.len = cast(int) strlen(t.name);
+    if (lookup_constant(&ct, &cval)) return new_node_num(cval);
     expect(".");
+    if (consume("sizeof")) return new_node_num(get_type_size(&t));
+    if (consume("alignof")) return new_node_num(get_type_alignment(&t));
+    if (consume("init")) {
+      Node* init_n = new_node_num(0);
+      init_n.type = t;
+      return init_n;
+    }
     return primary();
   }
   Node* node = new_node(NodeKind.NK_funcall);
@@ -1153,14 +1184,27 @@ Node* parse_ident_primary(Token* tok) {
   }
 
   Token* final_tok = tok;
+  bool had_bang = false;
   if (is_token("!")) {
-    char* base_name = cast(char*) calloc(1, tok.len + 1);
-    memcpy(base_name, tok.str, tok.len);
+    had_bang = true;
+    char* base_name = dup_tok_str(tok);
+    Token* bang_cp = token;
+    expect("!");
+    TemplateArg[MAX_TEMPLATE_PARAMS] expl_args;
+    int expl_count = parse_template_args(&expl_args[0]);
+    TemplateSymbol* matched_t = match_template_overload(base_name, &expl_args[0], expl_count);
+    if (!matched_t && is_token("(")) {
+      Node* pnode = new_node(NodeKind.NK_funcall);
+      expect("(");
+      parse_call_args(pnode);
+      char* ifti_name = try_instantiate_ifti(base_name, pnode, &expl_args[0], expl_count);
+      if (!ifti_name) error("no matching template overload for instantiation");
+      pnode.ident = make_synth_token(TokenKind.TK_identifier, ifti_name);
+      return pnode;
+    }
+    token = bang_cp;
     char* tmpl_mangled = resolve_template_instantiation(base_name);
-    final_tok = cast(Token*) calloc(1, Token.sizeof);
-    final_tok.kind = TokenKind.TK_identifier;
-    final_tok.str = tmpl_mangled;
-    final_tok.len = cast(int) strlen(tmpl_mangled);
+    final_tok = make_synth_token(TokenKind.TK_identifier, tmpl_mangled);
     if (lookup_constant(final_tok, &const_val)) return new_node_num(const_val);
   }
   TypeSeq* seq = find_type_seq(dup_tok_str(final_tok));
@@ -1197,6 +1241,21 @@ Node* parse_ident_primary(Token* tok) {
   if (consume("(")) {
     node.kind = NodeKind.NK_funcall;
     parse_call_args(node);
+    if (!had_bang) {
+      char* bname = dup_tok_str(final_tok);
+      if (find_template(bname) != null) {
+        bool has_fn = (find_function(bname) != null);
+        if (!has_fn) {
+          for (int fi = 0; fi < registered_functions_count; fi++) {
+            if (strcmp(registered_functions[fi].unmangled_name, bname) == 0) { has_fn = true; break; }
+          }
+        }
+        if (!has_fn) {
+          char* ifti_name = try_instantiate_ifti(bname, node, null, 0);
+          if (ifti_name) final_tok = make_synth_token(TokenKind.TK_identifier, ifti_name);
+        }
+      }
+    }
   }
   node.ident = final_tok;
   return node;
@@ -1961,6 +2020,9 @@ bool is_decl_statement() {
           tok = skip_balanced_tokens(tok, '(', ')');
         } else if (tok) {
           tok = skip_ptr_stars(tok.next);
+        }
+        while (tok && tok.len == 1 && tok.str[0] == '.' && tok.next && tok.next.kind == TokenKind.TK_identifier) {
+          tok = tok.next.next;
         }
       }
     }

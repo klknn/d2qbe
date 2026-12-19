@@ -13,8 +13,8 @@ import d2qbe.tokenize;
 import d2qbe.c_declarations;
 import d2qbe.config;
 
-/// Scans forward from `token` until a top-level `,` or `)` (tracking `()`, `[]`, `{}`).
-Token* scan_template_item_end() {
+/// Scans forward from `token` until a top-level `,` or `)` (or `=` when `stop_at_eq` is true).
+Token* scan_template_item_end(bool stop_at_eq) {
   int pnest = 0;
   int bnest = 0;
   int cnest = 0;
@@ -28,18 +28,22 @@ Token* scan_template_item_end() {
       else if (c == '{') cnest++;
       else if (c == '}') cnest--;
       else if (c == ',' && pnest == 0 && bnest == 0 && cnest == 0) break;
+      else if (stop_at_eq && c == '=' && pnest == 0 && bnest == 0 && cnest == 0) break;
     }
     token = token.next;
   }
   return token;
 }
 
-/// Parses a parenthesized template parameter list `(T, alias F, double K = 2.0, ...)` into `tmpl`.
+/// Parses a parenthesized template parameter list `(T, alias F, T : U*, double K = 2.0, ...)` into `tmpl`.
 void parse_template_params(TemplateSymbol* tmpl) {
   expect("(");
   tmpl.param_count = 0;
   tmpl.param_name = null;
   tmpl.is_variadic_param = false;
+  tmpl.is_fn_template = false;
+  tmpl.fn_params_start = null;
+  tmpl.fn_params_end = null;
   while (!consume(")")) {
     assert(tmpl.param_count < MAX_TEMPLATE_PARAMS, "too many template parameters");
     int idx = tmpl.param_count;
@@ -52,7 +56,8 @@ void parse_template_params(TemplateSymbol* tmpl) {
       Type dummy_t;
       parse_type(&dummy_t);
       if (token.kind == TokenKind.TK_identifier && token.next &&
-          (tok_eq(token.next, ",") || tok_eq(token.next, ")") || tok_eq(token.next, "=") || tok_eq(token.next, "..."))) {
+          (tok_eq(token.next, ",") || tok_eq(token.next, ")") || tok_eq(token.next, "=") ||
+           tok_eq(token.next, ":") || tok_eq(token.next, "..."))) {
         is_val = true;
       } else {
         token = cp;
@@ -67,15 +72,23 @@ void parse_template_params(TemplateSymbol* tmpl) {
     tmpl.has_default[idx] = false;
     tmpl.default_starts[idx] = null;
     tmpl.default_ends[idx] = null;
+    tmpl.has_spec[idx] = false;
+    tmpl.spec_starts[idx] = null;
+    tmpl.spec_ends[idx] = null;
     if (idx == 0) tmpl.param_name = pname;
     tmpl.param_count++;
     if (consume("...")) {
       tmpl.is_variadic_param = true;
     }
+    if (consume(":")) {
+      tmpl.has_spec[idx] = true;
+      tmpl.spec_starts[idx] = token;
+      tmpl.spec_ends[idx] = scan_template_item_end(true);
+    }
     if (consume("=")) {
       tmpl.has_default[idx] = true;
       tmpl.default_starts[idx] = token;
-      tmpl.default_ends[idx] = scan_template_item_end();
+      tmpl.default_ends[idx] = scan_template_item_end(false);
     }
     consume(",");
   }
@@ -678,7 +691,7 @@ void parse_single_template_arg(TemplateArg* dst) {
   if (is_lambda_start(token)) {
     dst.kind = TemplateArgKind.TA_alias;
     dst.tok_start = arg_start;
-    dst.tok_end = scan_template_item_end();
+    dst.tok_end = scan_template_item_end(false);
     return;
   }
 
@@ -729,7 +742,7 @@ void parse_single_template_arg(TemplateArg* dst) {
   }
 
   // 5. General compile-time value expression (int, long, bool, float/double, string, struct, etc.)
-  Token* arg_end = scan_template_item_end();
+  Token* arg_end = scan_template_item_end(false);
   Token* saved_after = token;
   Token* expr_tail = null;
   Token* expr_toks = clone_token_range(arg_start, arg_end, &expr_tail);
@@ -917,15 +930,134 @@ int prepare_variadic_subst_args(TemplateSymbol* tmpl, TemplateArg* args, int arg
   return tmpl.param_count;
 }
 
-/// Finds a registered template overload matching `base_name`, arity/defaults, and `if (...)` constraint.
+/// Returns true if `tmpl` declares any parameter specialization (`T : Spec`).
+bool template_has_any_spec(TemplateSymbol* tmpl) {
+  for (int k = 0; k < tmpl.param_count; k++) {
+    if (tmpl.has_spec[k]) return true;
+  }
+  return false;
+}
+
+/// Finds the parameter index of `tok` in `tmpl`, or -1 if not found.
+int find_template_param_index(TemplateSymbol* tmpl, Token* tok) {
+  if (!tok || tok.kind != TokenKind.TK_identifier) return -1;
+  for (int k = 0; k < tmpl.param_count; k++) {
+    if (tok.len == strlen(tmpl.param_names[k]) && strncmp(tok.str, tmpl.param_names[k], tok.len) == 0) {
+      return k;
+    }
+  }
+  return -1;
+}
+
+/// Matches all `T : Spec` specializations on `tmpl`, binding any deduced pattern params (`U`) into `args`.
+bool match_template_specializations(TemplateSymbol* tmpl, TemplateArg* args, int* io_arg_count) {
+  for (int k = 0; k < tmpl.param_count; k++) {
+    if (!tmpl.has_spec[k]) continue;
+    if (k >= *io_arg_count) return false;
+    Token* s_tail = null;
+    Token* s_toks = clone_token_range(tmpl.spec_starts[k], tmpl.spec_ends[k], &s_tail);
+    Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
+    eof_tok.kind = TokenKind.TK_eof;
+    eof_tok.str = cast(char*) "";
+    if (s_tail) s_tail.next = eof_tok;
+    else s_toks = eof_tok;
+
+    if (tmpl.param_is_value[k]) {
+      if (args[k].kind != TemplateArgKind.TA_int) return false;
+      Token* saved = token;
+      token = s_toks;
+      int sval = eval_const_expr(expr());
+      token = saved;
+      if (args[k].int_val != sval) return false;
+      continue;
+    }
+    if (args[k].kind != TemplateArgKind.TA_type) return false;
+    Type actual = args[k].type_val;
+
+    // Pattern specialization: `const(U)`, `immutable(U)`, `U*`, `U[]`
+    if (s_toks && (tok_eq(s_toks, "const") || tok_eq(s_toks, "immutable")) &&
+        s_toks.next && tok_eq(s_toks.next, "(") && s_toks.next.next) {
+      int qbit = tok_eq(s_toks, "const") ? QUAL_CONST : QUAL_IMMUTABLE;
+      int pidx = find_template_param_index(tmpl, s_toks.next.next);
+      if (pidx >= 0 && s_toks.next.next.next && tok_eq(s_toks.next.next.next, ")")) {
+        if ((actual.qualifiers & qbit) == 0) return false;
+        Type inner = actual;
+        inner.qualifiers &= ~qbit;
+        init_template_arg(&args[pidx]);
+        args[pidx].kind = TemplateArgKind.TA_type;
+        args[pidx].type_val = inner;
+        if (pidx >= *io_arg_count) *io_arg_count = pidx + 1;
+        continue;
+      }
+    }
+    int pidx = find_template_param_index(tmpl, s_toks);
+    if (pidx >= 0) {
+      Token* rest = s_toks.next;
+      int stars = 0;
+      while (rest && tok_eq(rest, "*")) { stars++; rest = rest.next; }
+      bool want_slice = false;
+      if (rest && tok_eq(rest, "[") && rest.next && tok_eq(rest.next, "]")) {
+        want_slice = true;
+        rest = rest.next.next;
+      }
+      if (rest && rest.kind == TokenKind.TK_eof && (stars > 0 || want_slice)) {
+        if (want_slice) {
+          if (!actual.is_slice) return false;
+          actual.is_slice = false;
+        }
+        if (actual.ptr_depth < stars) return false;
+        actual.ptr_depth -= stars;
+        init_template_arg(&args[pidx]);
+        args[pidx].kind = TemplateArgKind.TA_type;
+        args[pidx].type_val = actual;
+        if (pidx >= *io_arg_count) *io_arg_count = pidx + 1;
+        continue;
+      }
+    }
+
+    // Concrete type specialization: `T : int`, `T : char*`, etc.
+    Token* saved = token;
+    token = s_toks;
+    Type spec_t;
+    parse_type(&spec_t);
+    token = saved;
+    if (!types_equal(&actual, &spec_t)) return false;
+    if (spec_t.qualifiers != 0 && actual.qualifiers != spec_t.qualifiers) return false;
+  }
+  return true;
+}
+
+/// Counts trailing template parameters deduced solely by specialization patterns (e.g. `U` in `T : U*, U`).
+int count_spec_deduced_params(TemplateSymbol* tmpl) {
+  int cnt = 0;
+  for (int p = tmpl.param_count - 1; p >= 0; p--) {
+    if (tmpl.has_spec[p] || tmpl.has_default[p]) break;
+    bool used_in_spec = false;
+    for (int k = 0; k < p; k++) {
+      if (!tmpl.has_spec[k]) continue;
+      for (Token* c = tmpl.spec_starts[k]; c && c != tmpl.spec_ends[k]; c = c.next) {
+        if (find_template_param_index(tmpl, c) == p) { used_in_spec = true; break; }
+      }
+      if (used_in_spec) break;
+    }
+    if (used_in_spec) cnt++;
+    else break;
+  }
+  return cnt;
+}
+
+/// Finds a registered template overload matching `base_name`, arity/specializations/defaults, and `if (...)` constraint.
 TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* args, int arg_count) {
-  for (int pass = 0; pass < 2; pass++) {
-    bool want_var = (pass == 1);
+  for (int pass = 0; pass < 3; pass++) {
+    bool want_var = (pass == 2);
+    bool want_spec = (pass == 0);
     for (int i = 0; i < registered_templates_count; i++) {
       TemplateSymbol* cand = &registered_templates[i];
       if (strcmp(cand.name, base_name) != 0) continue;
       if (cand.is_variadic_param != want_var) continue;
-      int fixed_count = cand.is_variadic_param ? (cand.param_count - 1) : cand.param_count;
+      if (!want_var && template_has_any_spec(cand) != want_spec) continue;
+      int spec_ded = count_spec_deduced_params(cand);
+      int fixed_count = cand.is_variadic_param ? (cand.param_count - 1) : (cand.param_count - spec_ded);
       int min_args = 0;
       while (min_args < fixed_count && !cand.has_default[min_args]) min_args++;
       if (!cand.is_variadic_param && (arg_count < min_args || arg_count > cand.param_count)) continue;
@@ -933,9 +1065,11 @@ TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* arg
       TemplateArg[MAX_TEMPLATE_PARAMS] eff_args;
       for (int k = 0; k < arg_count; k++) eff_args[k] = args[k];
       int eff_count = arg_count;
-      if (!cand.is_variadic_param && eff_count < cand.param_count) {
+      if (!cand.is_variadic_param && eff_count < fixed_count) {
         eff_count = fill_default_template_args(cand, &eff_args[0], eff_count);
       }
+      if (!match_template_specializations(cand, &eff_args[0], &eff_count)) continue;
+      if (!cand.is_variadic_param && eff_count < cand.param_count) continue;
       TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
       int subst_count = prepare_variadic_subst_args(cand, &eff_args[0], eff_count, &subst_args[0]);
       if (eval_template_constraint(cand, &subst_args[0], subst_count)) return cand;
@@ -944,13 +1078,47 @@ TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* arg
   return null;
 }
 
-void parse_template_body_decl() {
+/// Prefixes a non-eponymous member token name with `ns_prefix__` when inside a template body.
+void qualify_member_tok(Token* tok, const(char)* ns_prefix) {
+  if (!tok || !ns_prefix || tok.kind != TokenKind.TK_identifier) return;
+  if (tok.len == strlen(ns_prefix) && strncmp(tok.str, ns_prefix, tok.len) == 0) return;
+  char* q = cast(char*) calloc(1, strlen(ns_prefix) + tok.len + 4);
+  sprintf(q, "%s__%.*s", ns_prefix, tok.len, tok.str);
+  tok.str = q;
+  tok.len = cast(int) strlen(q);
+}
+
+void parse_template_body_decl(const(char)* ns_prefix) {
   if (consume(";")) return;
   consume_leading_udas();
-  if (is_token("struct")) { parse_struct(); return; }
-  if (is_token("union")) { parse_union(); return; }
-  if (is_token("enum")) { parse_enum(); return; }
-  if (is_token("alias")) { parse_alias(); return; }
+  if (is_token("struct")) {
+    if (ns_prefix && token.next) qualify_member_tok(token.next, ns_prefix);
+    parse_struct();
+    return;
+  }
+  if (is_token("union")) {
+    if (ns_prefix && token.next) qualify_member_tok(token.next, ns_prefix);
+    parse_union();
+    return;
+  }
+  if (is_token("enum")) {
+    if (ns_prefix && token.next) {
+      Token* nt = token.next;
+      while (nt && nt.next && !tok_eq(nt.next, "=") && !tok_eq(nt.next, "{") && !tok_eq(nt.next, ";")) {
+        nt = nt.next;
+      }
+      if (nt && nt.next && (tok_eq(nt.next, "=") || tok_eq(nt.next, "{"))) {
+        qualify_member_tok(nt, ns_prefix);
+      }
+    }
+    parse_enum();
+    return;
+  }
+  if (is_token("alias")) {
+    if (ns_prefix && token.next) qualify_member_tok(token.next, ns_prefix);
+    parse_alias();
+    return;
+  }
   if (is_token("static")) {
     if (token.next && token.next.len == 2 && strncmp(token.next.str, "if", 2) == 0) {
       parse_static_if(true);
@@ -974,6 +1142,7 @@ void parse_template_body_decl() {
   if (is_ref_ret) decl_type.is_ref = true;
   Token* decl_ident = consume_ident();
   if (!decl_ident) error_at(token.str, "identifier expected in template body");
+  if (ns_prefix) qualify_member_tok(decl_ident, ns_prefix);
   if (is_token("(")) {
     add_to_code(parse_function(&decl_type, decl_ident, null, false));
     return;
@@ -986,6 +1155,94 @@ void parse_template_body_decl() {
   add_to_code(gvar);
 }
 
+/// Returns true if `qname` names a registered struct, alias, type_seq, function, or constant.
+bool is_registered_template_member(const(char)* qname) {
+  if (find_type_seq(qname) != null) return true;
+  if (find_alias(qname) != null) return true;
+  if (is_type_name(qname, cast(int) strlen(qname))) return true;
+  if (find_function(qname) != null) return true;
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, qname) == 0) return true;
+  }
+  int dummy_const;
+  Token tmp_tok;
+  tmp_tok.str = cast(char*) qname;
+  tmp_tok.len = cast(int) strlen(qname);
+  return lookup_constant(&tmp_tok, &dummy_const);
+}
+
+/// Instantiates `tmpl` with `args[0..arg_count]` (idempotent), returning its mangled name.
+char* instantiate_template_with_args(TemplateSymbol* tmpl, TemplateArg* args, int arg_count) {
+  TemplateArg[MAX_TEMPLATE_PARAMS] eff_args;
+  for (int k = 0; k < arg_count; k++) eff_args[k] = args[k];
+  int eff_count = arg_count;
+  int spec_ded = count_spec_deduced_params(tmpl);
+  int fixed_count = tmpl.is_variadic_param ? (tmpl.param_count - 1) : (tmpl.param_count - spec_ded);
+  if (!tmpl.is_variadic_param && eff_count < fixed_count) {
+    eff_count = fill_default_template_args(tmpl, &eff_args[0], eff_count);
+  }
+  char* name = mangle_template_name_args(tmpl.name, &eff_args[0], eff_count);
+  match_template_specializations(tmpl, &eff_args[0], &eff_count);
+  if (is_template_instantiated(name) || is_registered_template_member(name)) return name;
+  mark_template_instantiated(name);
+
+  TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
+  int subst_count = prepare_variadic_subst_args(tmpl, &eff_args[0], eff_count, &subst_args[0]);
+  Token* inst_tokens = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &subst_args[0], subst_count, name);
+  if (!inst_tokens) return name;
+  // Preserve caller's local parse scope while instantiating template body declarations
+  int saved_locals_count = parse_locals_count;
+  ParseVar* saved_locals = null;
+  if (saved_locals_count > 0) {
+    saved_locals = cast(ParseVar*) calloc(saved_locals_count, ParseVar.sizeof);
+    memcpy(saved_locals, &parse_locals[0], saved_locals_count * ParseVar.sizeof);
+  }
+  int saved_tuples_count = parse_tuple_params_count;
+  TupleParam* saved_tuples = null;
+  if (saved_tuples_count > 0) {
+    saved_tuples = cast(TupleParam*) calloc(saved_tuples_count, TupleParam.sizeof);
+    memcpy(saved_tuples, &parse_tuple_params[0], saved_tuples_count * TupleParam.sizeof);
+  }
+
+  Token* tail = inst_tokens;
+  while (tail.next) tail = tail.next;
+  tail.next = token;
+  token = inst_tokens;
+  while (token && token != tail.next) {
+    parse_template_body_decl(name);
+  }
+
+  parse_locals_count = saved_locals_count;
+  if (saved_locals) {
+    memcpy(&parse_locals[0], saved_locals, saved_locals_count * ParseVar.sizeof);
+  }
+  parse_tuple_params_count = saved_tuples_count;
+  if (saved_tuples) {
+    memcpy(&parse_tuple_params[0], saved_tuples, saved_tuples_count * TupleParam.sizeof);
+  }
+  return name;
+}
+
+/// If `token` is `.member` naming a non-eponymous member of `mangled_name`, consumes it and returns `mangled_name__member`.
+char* resolve_template_member_if_present(char* mangled_name) {
+  if (!is_token(".") || !token.next || token.next.kind != TokenKind.TK_identifier) return mangled_name;
+  Token* mem = token.next;
+  if ((mem.len == 6 && strncmp(mem.str, "sizeof", 6) == 0) ||
+      (mem.len == 7 && strncmp(mem.str, "alignof", 7) == 0) ||
+      (mem.len == 4 && strncmp(mem.str, "init", 4) == 0) ||
+      (mem.len == 7 && strncmp(mem.str, "tupleof", 7) == 0) ||
+      (mem.len == 6 && strncmp(mem.str, "length", 6) == 0)) {
+    return mangled_name;
+  }
+  char* qname = cast(char*) calloc(1, strlen(mangled_name) + mem.len + 4);
+  sprintf(qname, "%s__%.*s", mangled_name, mem.len, mem.str);
+  if (is_registered_template_member(qname)) {
+    token = mem.next;
+    return qname;
+  }
+  return mangled_name;
+}
+
 char* resolve_template_instantiation(const(char)* base_name) {
   if (!find_template(base_name)) return cast(char*) base_name;
 
@@ -995,36 +1252,114 @@ char* resolve_template_instantiation(const(char)* base_name) {
 
   TemplateSymbol* tmpl = match_template_overload(base_name, &args[0], arg_count);
   if (!tmpl) error("no matching template overload for instantiation");
-  if (!tmpl.is_variadic_param && arg_count < tmpl.param_count) {
-    arg_count = fill_default_template_args(tmpl, &args[0], arg_count);
-  }
+  char* name = instantiate_template_with_args(tmpl, &args[0], arg_count);
+  return resolve_template_member_if_present(name);
+}
 
-  char* name = mangle_template_name_args(tmpl.name, &args[0], arg_count);
-  if (find_type_seq(name) != null) return name;
-  if (find_alias(name) != null) return name;
-  if (is_type_name(name, cast(int) strlen(name))) return name;
-  if (find_function(name) != null) return name;
-  for (int i = 0; i < registered_functions_count; i++) {
-    if (strcmp(registered_functions[i].unmangled_name, name) == 0) return name;
+/// Tries to deduce template arguments for a single function template candidate `cand` via IFTI.
+char* try_match_ifti_candidate(TemplateSymbol* cand, Type* call_types, int num_call_args,
+                               TemplateArg* explicit_args, int explicit_count) {
+  TemplateArg[MAX_TEMPLATE_PARAMS] deduced;
+  bool[MAX_TEMPLATE_PARAMS] bound;
+  for (int k = 0; k < MAX_TEMPLATE_PARAMS; k++) {
+    init_template_arg(&deduced[k]);
+    bound[k] = false;
   }
-  int dummy_const;
-  Token tmp_tok;
-  tmp_tok.str = name;
-  tmp_tok.len = cast(int) strlen(name);
-  if (lookup_constant(&tmp_tok, &dummy_const)) return name;
+  for (int k = 0; k < explicit_count && k < MAX_TEMPLATE_PARAMS; k++) {
+    deduced[k] = explicit_args[k];
+    bound[k] = true;
+  }
+  int deduced_count = explicit_count;
 
+  Token* fp = cand.fn_params_start;
+  if (fp && tok_eq(fp, "(")) fp = fp.next;
+  int fi = 0;
+  while (fp && fp != cand.fn_params_end && !tok_eq(fp, ")")) {
+    if (tok_eq(fp, "scope") || tok_eq(fp, "ref")) { fp = fp.next; continue; }
+    bool formal_const = false;
+    if (fp && is_type_qualifier(fp.str, fp.len)) {
+      if (tok_eq(fp, "const")) formal_const = true;
+      fp = fp.next;
+      if (fp && tok_eq(fp, "(")) fp = fp.next;
+    }
+    Token* ptype_tok = fp;
+    int pidx = find_template_param_index(cand, ptype_tok);
+    if (fp) fp = fp.next;
+    if (formal_const && fp && tok_eq(fp, ")")) fp = fp.next;
+    int fstars = 0;
+    while (fp && tok_eq(fp, "*")) { fstars++; fp = fp.next; }
+    bool fslice = false;
+    if (fp && tok_eq(fp, "[") && fp.next && tok_eq(fp.next, "]")) {
+      fslice = true;
+      fp = fp.next.next;
+    }
+    while (fp && fp != cand.fn_params_end && !tok_eq(fp, ",") && !tok_eq(fp, ")")) fp = fp.next;
+    if (fp && tok_eq(fp, ",")) fp = fp.next;
+
+    if (pidx >= 0 && cand.is_variadic_param && pidx == cand.param_count - 1) {
+      for (int a = fi; a < num_call_args && deduced_count < MAX_TEMPLATE_PARAMS; a++) {
+        init_template_arg(&deduced[deduced_count]);
+        deduced[deduced_count].kind = TemplateArgKind.TA_type;
+        deduced[deduced_count].type_val = call_types[a];
+        bound[deduced_count] = true;
+        deduced_count++;
+      }
+      fi = num_call_args;
+      break;
+    }
+    if (fi >= num_call_args) return null;
+    if (pidx >= 0 && !cand.param_is_value[pidx] && !cand.param_is_alias[pidx]) {
+      Type ct = call_types[fi];
+      if (fslice) {
+        if (!ct.is_slice) return null;
+        ct.is_slice = false;
+      }
+      if (ct.ptr_depth < fstars) return null;
+      ct.ptr_depth -= fstars;
+      if (!bound[pidx]) {
+        deduced[pidx].kind = TemplateArgKind.TA_type;
+        deduced[pidx].type_val = ct;
+        bound[pidx] = true;
+        if (pidx + 1 > deduced_count) deduced_count = pidx + 1;
+      }
+    }
+    fi++;
+  }
+  if (fi != num_call_args) return null;
+  if (!cand.is_variadic_param && deduced_count < cand.param_count) {
+    deduced_count = fill_default_template_args(cand, &deduced[0], deduced_count);
+  }
+  int req = cand.is_variadic_param ? (cand.param_count - 1) : cand.param_count;
+  for (int k = 0; k < req; k++) {
+    if (!bound[k] && k >= deduced_count) return null;
+  }
+  if (!match_template_specializations(cand, &deduced[0], &deduced_count)) return null;
   TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
-  int subst_count = prepare_variadic_subst_args(tmpl, &args[0], arg_count, &subst_args[0]);
-  Token* inst_tokens = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &subst_args[0], subst_count, name);
-  if (!inst_tokens) return name;
-  Token* tail = inst_tokens;
-  while (tail.next) tail = tail.next;
-  tail.next = token;
-  token = inst_tokens;
-  while (token && token != tail.next) {
-    parse_template_body_decl();
+  int subst_count = prepare_variadic_subst_args(cand, &deduced[0], deduced_count, &subst_args[0]);
+  if (!eval_template_constraint(cand, &subst_args[0], subst_count)) return null;
+  return instantiate_template_with_args(cand, &deduced[0], deduced_count);
+}
+
+/// Attempts IFTI (implicit function template instantiation) for `base_name` called with `call_node.args`.
+char* try_instantiate_ifti(const(char)* base_name, Node* call_node, TemplateArg* explicit_args, int explicit_count) {
+  Type[MAX_TEMPLATE_PARAMS] call_types;
+  int num_call_args = 0;
+  for (NodeList* nl = &call_node.args; nl && nl.value && num_call_args < MAX_TEMPLATE_PARAMS; nl = nl.next) {
+    init_plain_type(&call_types[num_call_args], "int");
+    infer_expr_type(nl.value, &call_types[num_call_args]);
+    num_call_args++;
   }
-  return name;
+  for (int pass = 0; pass < 2; pass++) {
+    bool want_var = (pass == 1);
+    for (int i = 0; i < registered_templates_count; i++) {
+      TemplateSymbol* cand = &registered_templates[i];
+      if (strcmp(cand.name, base_name) != 0 || !cand.is_fn_template) continue;
+      if (cand.is_variadic_param != want_var) continue;
+      char* res = try_match_ifti_candidate(cand, &call_types[0], num_call_args, explicit_args, explicit_count);
+      if (res) return res;
+    }
+  }
+  return null;
 }
 
 unittest {
@@ -1152,6 +1487,9 @@ void parse_shorthand_fn_template() {
   Token* fn_params_start = token;
   token = skip_balanced_tokens(token, '(', ')');
   Token* fn_params_end = token;
+  tmpl.is_fn_template = true;
+  tmpl.fn_params_start = fn_params_start;
+  tmpl.fn_params_end = fn_params_end;
   parse_template_constraint(tmpl);
 
   Token* bstart = null;
@@ -1201,5 +1539,15 @@ unittest {
   token = tokenize(user_input);
   program();
   assert(find_function("_D_sumV_int_int_i_i") != null);
+  reset_ast_state();
+}
+
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "T addI(T)(T a, T b) { return a + b; } template SpecK(T) { enum int SpecK = 0; } template SpecK(T : int) { enum int SpecK = 1; } template SpecK(T : U*, U) { enum int SpecK = 2; } template Ns(T) { enum int k = 7; T dbl(T x) { return x + x; } struct B { T v; } } static assert(SpecK!double == 0); static assert(SpecK!int == 1); static assert(SpecK!(int*) == 2); static assert(Ns!int.k == 7); int t3() { Ns!int.B b; return addI(1, 2) + Ns!int.dbl(3); }";
+  token = tokenize(user_input);
+  program();
+  assert(find_function("_D_addI_int_i_i") != null);
+  assert(find_struct("Ns_int__B") != null);
   reset_ast_state();
 }

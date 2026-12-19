@@ -427,8 +427,14 @@ struct TemplateSymbol {
   bool[MAX_TEMPLATE_PARAMS] has_default;
   Token*[MAX_TEMPLATE_PARAMS] default_starts;
   Token*[MAX_TEMPLATE_PARAMS] default_ends;
+  bool[MAX_TEMPLATE_PARAMS] has_spec;
+  Token*[MAX_TEMPLATE_PARAMS] spec_starts;
+  Token*[MAX_TEMPLATE_PARAMS] spec_ends;
   int param_count;
   bool is_variadic_param;
+  bool is_fn_template;
+  Token* fn_params_start;
+  Token* fn_params_end;
   Token* body_start;
   Token* body_end;
   Token* constraint_start;
@@ -436,6 +442,25 @@ struct TemplateSymbol {
 }
 TemplateSymbol[MAX_TEMPLATES] registered_templates;
 int registered_templates_count = 0;
+
+const(char)*[512] instantiated_templates;
+int instantiated_templates_count = 0;
+
+/// Returns true if a template with mangled name `name` has already been instantiated.
+bool is_template_instantiated(const(char)* name) {
+  for (int i = 0; i < instantiated_templates_count; i++) {
+    if (strcmp(instantiated_templates[i], name) == 0) return true;
+  }
+  return false;
+}
+
+/// Marks a mangled template instantiation name as already instantiated.
+void mark_template_instantiated(const(char)* name) {
+  if (is_template_instantiated(name)) return;
+  if (instantiated_templates_count < 512) {
+    instantiated_templates[instantiated_templates_count++] = name;
+  }
+}
 
 struct TypeAlias {
   const(char)* alias_name;
@@ -1007,9 +1032,11 @@ void reset_ast_state() {
   registered_type_seqs_count = 0;
   registered_udas_count = 0;
   parse_locals_count = 0;
+  parse_tuple_params_count = 0;
   parse_globals_count = 0;
   registered_functions_count = 0;
   registered_templates_count = 0;
+  instantiated_templates_count = 0;
   registered_aliases_count = 0;
   registered_fn_types_count = 0;
   constants_count = 0;

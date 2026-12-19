@@ -148,6 +148,38 @@ int forwardToFixed(T...)(T args) {
   return addThree(args);
 }
 
+// Slice 3: IFTI, partial IFTI, template specialization, non-eponymous member access
+T addIfti(T)(T a, T b) {
+  return a + b;
+}
+
+void swapIfti(T)(T* a, T* b) {
+  T tmp = *a;
+  *a = *b;
+  *b = tmp;
+}
+
+Ret castTo(Ret, Arg)(Arg x) {
+  return cast(Ret) x;
+}
+
+template KindOf(T) { enum int KindOf = 0; }
+template KindOf(T : int) { enum int KindOf = 1; }
+template KindOf(T : U*, U) { enum int KindOf = 2; }
+template KindOf(T : U[], U) { enum int KindOf = 3; }
+
+template StripPtr(T : U*, U) { alias StripPtr = U; }
+template StripPtr(T) { alias StripPtr = T; }
+
+template ZeroCheck(int N) { enum int ZeroCheck = N; }
+template ZeroCheck(int N : 0) { enum int ZeroCheck = 999; }
+
+template MathNS(T) {
+  enum int base = 10;
+  T twice(T x) { return x + x; }
+  struct Box { T val; }
+}
+
 struct MyTagStruct { int x; }
 union MyTagUnion { int a; float b; }
 
@@ -241,6 +273,37 @@ extern (C) int main() {
   assert(sumForeach!(int, int, int)(5, 15, 22) == 42);
   assert(forwardSum!(int, int, int)(10, 20, 12) == 42);
   assert(forwardToFixed!(int, int, int)(1, 2, 3) == 123);
+
+  // IFTI (implicit function template instantiation) & partial IFTI
+  assert(addIfti(20, 22) == 42);
+  assert(addIfti(1.5, 2.5) == 4.0);
+  int sx = 11;
+  int sy = 31;
+  swapIfti(&sx, &sy);
+  assert(sx == 31 && sy == 11);
+  assert(sumAll(10, 20, 12) == 42);
+  assert(sumForeach(5, 15, 22) == 42);
+  assert(castTo!int(42.9) == 42);
+
+  // Template specialization
+  static assert(KindOf!double == 0);
+  static assert(KindOf!int == 1);
+  static assert(KindOf!(int*) == 2);
+  static assert(KindOf!(int[]) == 3);
+  static assert(is(StripPtr!(double*) == double));
+  static assert(is(StripPtr!int == int));
+  static assert(ZeroCheck!0 == 999);
+  static assert(ZeroCheck!5 == 5);
+
+  // Non-eponymous template member access
+  static assert(MathNS!int.base == 10);
+  assert(MathNS!int.twice(21) == 42);
+  assert(MathNS!double.twice(3.5) == 7.0);
+  MathNS!int.Box ib;
+  ib.val = 42;
+  assert(ib.val == 42);
+  assert(MathNS!int.Box.sizeof == 4);
+  assert(MathNS!double.Box.sizeof == 8);
 
   printf("Advanced template tests passed!\n");
   return 0;
