@@ -656,18 +656,155 @@ Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) 
   return head;
 }
 
+/// Collects field and member-function names of `struct_name` into `out_names` and returns the count.
+int collect_struct_member_names(const(char)* struct_name, const(char)** out_names, int max_names) {
+  int count = 0;
+  StructType* st = find_struct(struct_name);
+  if (!st) return 0;
+  for (int i = 0; i < st.members_count && count < max_names; i++) {
+    out_names[count++] = st.members[i].name;
+  }
+  char[256] prefix;
+  snprintf(&prefix[0], 256, "_D_struct_%s_", struct_name);
+  int plen = cast(int) strlen(&prefix[0]);
+  for (int i = 0; i < registered_functions_count && count < max_names; i++) {
+    const(char)* uname = registered_functions[i].unmangled_name;
+    if (strncmp(uname, &prefix[0], plen) == 0) {
+      const(char)* mname = uname + plen;
+      if (strcmp(mname, "__ctor") == 0 || strcmp(mname, "__dtor") == 0) continue;
+      bool dup = false;
+      for (int j = 0; j < count; j++) {
+        if (strcmp(out_names[j], mname) == 0) { dup = true; break; }
+      }
+      if (!dup) out_names[count++] = mname;
+    }
+  }
+  return count;
+}
+
+/// Copies `[start, end)` substituting optional `idx_tok` with `idx_val` and `var_tok` with `val_tokens`.
+Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_val, Token* var_tok, Token* val_tokens) {
+  Token* head = null;
+  Token* prev = null;
+  for (Token* curr = start; curr && curr != end; curr = curr.next) {
+    if (idx_tok && curr.kind == TokenKind.TK_identifier && curr.len == idx_tok.len &&
+        strncmp(curr.str, idx_tok.str, idx_tok.len) == 0) {
+      char[32] buf;
+      snprintf(&buf[0], 32, "%d", idx_val);
+      char* nstr = cast(char*) calloc(1, strlen(&buf[0]) + 1);
+      strcpy(nstr, &buf[0]);
+      Token* nt = cast(Token*) calloc(1, Token.sizeof);
+      nt.kind = TokenKind.TK_num;
+      nt.str = nstr;
+      nt.len = cast(int) strlen(nstr);
+      nt.val = idx_val;
+      if (!head) head = nt;
+      if (prev) prev.next = nt;
+      prev = nt;
+      continue;
+    }
+    if (var_tok && curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
+        strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
+      for (Token* vt = val_tokens; vt; vt = vt.next) {
+        Token* ct = cast(Token*) calloc(1, Token.sizeof);
+        ct.kind = vt.kind;
+        ct.str = vt.str;
+        ct.len = vt.len;
+        ct.val = vt.val;
+        if (!head) head = ct;
+        if (prev) prev.next = ct;
+        prev = ct;
+      }
+      continue;
+    }
+    Token* nt = cast(Token*) calloc(1, Token.sizeof);
+    nt.kind = curr.kind;
+    nt.str = curr.str;
+    nt.len = curr.len;
+    nt.val = curr.val;
+    if (!head) head = nt;
+    if (prev) prev.next = nt;
+    prev = nt;
+  }
+  return head;
+}
+
+/// Captures the body token span `[body_start, body_end)` of a `static foreach`.
+void capture_static_foreach_body(Token** body_start, Token** body_end) {
+  if (consume("{")) {
+    *body_start = token;
+    int nest = 1;
+    while (token && token.kind != TokenKind.TK_eof) {
+      if (token.len == 1 && token.str[0] == '{') {
+        nest++;
+      } else if (token.len == 1 && token.str[0] == '}') {
+        nest--;
+        if (nest == 0) {
+          *body_end = token;
+          token = token.next;
+          break;
+        }
+      }
+      token = token.next;
+    }
+    if (nest != 0) {
+      error_at((*body_start).str, "unclosed static foreach body");
+    }
+    return;
+  }
+  *body_start = token;
+  int pnest = 0;
+  int bnest = 0;
+  while (token && token.kind != TokenKind.TK_eof) {
+    if (token.len == 1 && token.str[0] == '(') pnest++;
+    else if (token.len == 1 && token.str[0] == ')') pnest--;
+    else if (token.len == 1 && token.str[0] == '{') bnest++;
+    else if (token.len == 1 && token.str[0] == '}') {
+      bnest--;
+      if (bnest == 0 && pnest == 0) {
+        token = token.next;
+        *body_end = token;
+        break;
+      }
+    } else if (token.len == 1 && token.str[0] == ';' && pnest == 0 && bnest == 0) {
+      token = token.next;
+      *body_end = token;
+      break;
+    }
+    token = token.next;
+  }
+}
+
+/// Parses a single `static foreach` iteration's expanded token list.
+void run_static_foreach_iter(bool is_top_level, Token* iter_tokens, Token* saved_token, NodeList** stmts_ptr) {
+  if (!iter_tokens) return;
+  Token* tail = iter_tokens;
+  while (tail.next) tail = tail.next;
+  tail.next = saved_token;
+  token = iter_tokens;
+  while (token && token != saved_token) {
+    if (is_top_level) {
+      parse_top_level();
+    } else {
+      *stmts_ptr = push_back(*stmts_ptr, stmt());
+    }
+  }
+  token = saved_token;
+}
+
 Node* parse_static_foreach(bool is_top_level) {
   expect("static");
   expect("foreach");
   expect("(");
 
+  Token* idx_tok = null;
   Token* var_tok = null;
   if (is_type_name(token.str, token.len) || is_type_start(token)) {
     Token* checkpoint = token;
     Type t;
     parse_type(&t);
     Token* id = consume_ident();
-    if (id && is_token(";")) {
+    if (id && (is_token(";") || is_token(","))) {
       var_tok = id;
     } else {
       token = checkpoint;
@@ -676,8 +813,105 @@ Node* parse_static_foreach(bool is_top_level) {
   } else {
     var_tok = expect_ident();
   }
+  if (consume(",")) {
+    idx_tok = var_tok;
+    consume("alias");
+    if (is_type_name(token.str, token.len) || is_type_start(token)) {
+      Token* cp2 = token;
+      Type t2;
+      parse_type(&t2);
+      Token* id2 = consume_ident();
+      if (id2 && is_token(";")) {
+        var_tok = id2;
+      } else {
+        token = cp2;
+        var_tok = expect_ident();
+      }
+    } else {
+      var_tok = expect_ident();
+    }
+  }
 
   expect(";");
+
+  // Mode 1: static foreach (m; __traits(allMembers/derivedMembers, T))
+  if (consume("__traits")) {
+    expect("(");
+    Token* kind = expect_ident();
+    expect(",");
+    Type target_t;
+    parse_type(&target_t);
+    expect(")");
+    expect(")");
+    Token* body_start = null;
+    Token* body_end = null;
+    capture_static_foreach_body(&body_start, &body_end);
+
+    Node* block = null;
+    NodeList* stmts = null;
+    if (!is_top_level) {
+      block = cast(Node*) calloc(1, Node.sizeof);
+      block.kind = NodeKind.NK_block;
+      stmts = &block.statements;
+    }
+    const(char)*[64] mnames;
+    int mcount = 0;
+    if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
+        (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
+      mcount = collect_struct_member_names(target_t.name, &mnames[0], 64);
+    }
+    Token* saved_token = token;
+    for (int k = 0; k < mcount; k++) {
+      Token* str_tok = cast(Token*) calloc(1, Token.sizeof);
+      str_tok.kind = TokenKind.TK_str_literal;
+      str_tok.str = cast(char*) mnames[k];
+      str_tok.len = cast(int) strlen(mnames[k]);
+      Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, str_tok);
+      run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+    }
+    return block;
+  }
+
+  // Mode 2: static foreach ([i,] f; obj.tupleof)
+  if (token.kind == TokenKind.TK_identifier && token.next && token.next.len == 1 && token.next.str[0] == '.' &&
+      token.next.next && token.next.next.len == 7 && strncmp(token.next.next.str, "tupleof", 7) == 0) {
+    Token* obj_tok = consume_ident();
+    expect(".");
+    consume_ident(); // tupleof
+    expect(")");
+    Token* body_start = null;
+    Token* body_end = null;
+    capture_static_foreach_body(&body_start, &body_end);
+
+    Node* block = null;
+    NodeList* stmts = null;
+    if (!is_top_level) {
+      block = cast(Node*) calloc(1, Node.sizeof);
+      block.kind = NodeKind.NK_block;
+      stmts = &block.statements;
+    }
+    Type vt;
+    StructType* st = null;
+    if (find_parse_var(obj_tok, &vt)) st = find_struct(vt.name);
+    Token* saved_token = token;
+    if (st) {
+      for (int k = 0; k < st.members_count; k++) {
+        Token* ot = cast(Token*) calloc(1, Token.sizeof);
+        ot.kind = TokenKind.TK_identifier;
+        ot.str = obj_tok.str;
+        ot.len = obj_tok.len;
+        Token* dot_t = make_synth_token(TokenKind.TK_reserved, ".");
+        Token* mt = make_synth_token(TokenKind.TK_identifier, st.members[k].name);
+        ot.next = dot_t;
+        dot_t.next = mt;
+        Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, ot);
+        run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+      }
+    }
+    return block;
+  }
+
+  // Mode 3: numeric range static foreach (i; start .. end)
   Node* start_node = expr();
   int start_val = eval_const_expr(start_node);
   expect("..");
@@ -687,48 +921,7 @@ Node* parse_static_foreach(bool is_top_level) {
 
   Token* body_start = null;
   Token* body_end = null;
-  if (consume("{")) {
-    body_start = token;
-    int nest = 1;
-    while (token && token.kind != TokenKind.TK_eof) {
-      if (token.len == 1 && token.str[0] == '{') {
-        nest++;
-      } else if (token.len == 1 && token.str[0] == '}') {
-        nest--;
-        if (nest == 0) {
-          body_end = token;
-          token = token.next;
-          break;
-        }
-      }
-      token = token.next;
-    }
-    if (nest != 0) {
-      error_at(body_start.str, "unclosed static foreach body");
-    }
-  } else {
-    body_start = token;
-    int pnest = 0;
-    int bnest = 0;
-    while (token && token.kind != TokenKind.TK_eof) {
-      if (token.len == 1 && token.str[0] == '(') pnest++;
-      else if (token.len == 1 && token.str[0] == ')') pnest--;
-      else if (token.len == 1 && token.str[0] == '{') bnest++;
-      else if (token.len == 1 && token.str[0] == '}') {
-        bnest--;
-        if (bnest == 0 && pnest == 0) {
-          token = token.next;
-          body_end = token;
-          break;
-        }
-      } else if (token.len == 1 && token.str[0] == ';' && pnest == 0 && bnest == 0) {
-        token = token.next;
-        body_end = token;
-        break;
-      }
-      token = token.next;
-    }
-  }
+  capture_static_foreach_body(&body_start, &body_end);
 
   Node* block = null;
   NodeList* stmts = null;
@@ -741,21 +934,7 @@ Node* parse_static_foreach(bool is_top_level) {
   Token* saved_token = token;
   for (int idx = start_val; idx < end_val; idx++) {
     Token* iter_tokens = copy_tokens_subst_int(body_start, body_end, var_tok, idx);
-    if (!iter_tokens) continue;
-    Token* tail = iter_tokens;
-    while (tail.next) {
-      tail = tail.next;
-    }
-    tail.next = saved_token;
-    token = iter_tokens;
-    while (token && token != saved_token) {
-      if (is_top_level) {
-        parse_top_level();
-      } else {
-        stmts = push_back(stmts, stmt());
-      }
-    }
-    token = saved_token;
+    run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
   }
 
   return block;
@@ -811,6 +990,16 @@ Node* parse_type_expr() {
       return init_n;
     }
     if (consume("alignof")) return new_node_num(get_type_alignment(&t));
+    if (token.kind == TokenKind.TK_identifier && token.len == 7 && strncmp(token.str, "tupleof", 7) == 0) {
+      token = token.next;
+      expect(".");
+      Token* prop = expect_ident();
+      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
+        StructType* st = find_struct(t.name);
+        return new_node_num(st ? st.members_count : 0);
+      }
+      error_at(prop.str, "unsupported tupleof property");
+    }
     error_at(token.str, "unknown type property");
   }
   Type t;
@@ -1039,7 +1228,13 @@ bool infer_expr_type(Node* e, Type* out_t) {
         *out_t = m.type;
         return true;
       }
-      if (find_method_return_type(base.name, e.ident, out_t)) return true;
+      if (find_method_return_type(base.name, e.ident, out_t)) {
+        if (e.lhs.kind == NodeKind.NK_num && e.lhs.type.name != null) {
+          init_plain_type(out_t, "__fnptr");
+          out_t.fn_type_id = 1;
+        }
+        return true;
+      }
     }
     return false;
   }
@@ -1179,6 +1374,22 @@ Node* parse_traits_expr() {
   Token* kind = expect_ident();
   expect(",");
   int res = 0;
+
+  if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
+      (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
+    Type mt;
+    parse_type(&mt);
+    expect(")");
+    if (consume(".")) {
+      Token* prop = expect_ident();
+      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
+        const(char)*[64] mnames;
+        return new_node_num(collect_struct_member_names(mt.name, &mnames[0], 64));
+      }
+      error_at(prop.str, "unsupported allMembers property");
+    }
+    return new_node_num(0);
+  }
 
   if (kind.len == 8 && strncmp(kind.str, "compiles", 8) == 0) {
     return new_node_num(eval_traits_compiles());
@@ -1594,6 +1805,26 @@ Node* parse_postfix(Node* node) {
       } else {
         mem_tok = consume_ident();
         if (!mem_tok) error_at(token.str, "member name expected");
+        if (mem_tok.len == 7 && strncmp(mem_tok.str, "tupleof", 7) == 0) {
+          Type base_t;
+          StructType* st = null;
+          if (infer_expr_type(node, &base_t)) st = find_struct(base_t.name);
+          if (consume("[")) {
+            int tidx = eval_const_expr(expr());
+            expect("]");
+            if (!st || tidx < 0 || tidx >= st.members_count) {
+              error_at(mem_tok.str, "tupleof index out of bounds");
+            }
+            mem_tok = make_synth_token(TokenKind.TK_identifier, st.members[tidx].name);
+          } else if (consume(".")) {
+            Token* prop = expect_ident();
+            if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
+              node = new_node_num(st ? st.members_count : 0);
+              continue;
+            }
+            error_at(prop.str, "unsupported tupleof property");
+          }
+        }
       }
       Node* dot_node = new_node(NodeKind.NK_dot);
       dot_node.lhs = node;
@@ -3300,7 +3531,8 @@ bool is_type_property_expression(Token* tok) {
     t = t.next;
     if (t && (t.len == 6 && strncmp(t.str, "sizeof", 6) == 0 ||
               t.len == 4 && strncmp(t.str, "init", 4) == 0 ||
-              t.len == 7 && strncmp(t.str, "alignof", 7) == 0)) {
+              t.len == 7 && strncmp(t.str, "alignof", 7) == 0 ||
+              t.len == 7 && strncmp(t.str, "tupleof", 7) == 0)) {
       return true;
     }
   }
@@ -3635,6 +3867,10 @@ void parse_template_body_decl() {
     }
     if (token.next && token.next.len == 6 && strncmp(token.next.str, "assert", 6) == 0) {
       parse_static_assert();
+      return;
+    }
+    if (token.next && token.next.len == 7 && strncmp(token.next.str, "foreach", 7) == 0) {
+      parse_static_foreach(true);
       return;
     }
   }

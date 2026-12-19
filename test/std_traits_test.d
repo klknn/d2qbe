@@ -123,6 +123,26 @@ enum bool isInputRange(R) = __traits(compiles, {
   auto f = r.front;
 });
 
+enum bool isCopyable(T) = __traits(compiles, {
+  T a;
+  T b = a;
+});
+
+template CopyTypeQualifiers(From, To) {
+  static if (is(From == const)) alias CopyTypeQualifiers = const(To);
+  else static if (is(From == immutable)) alias CopyTypeQualifiers = immutable(To);
+  else static if (is(From == shared)) alias CopyTypeQualifiers = shared(To);
+  else static if (is(From == inout)) alias CopyTypeQualifiers = inout(To);
+  else alias CopyTypeQualifiers = To;
+}
+
+enum size_t FieldCount(T) = T.tupleof.length;
+
+enum size_t MemberCount(T) = __traits(allMembers, T).length;
+
+enum bool hasIndirections(T) =
+  isPointer!T || isDynamicArray!T || isDelegate!T;
+
 alias ConstOf(T) = const(T);
 
 enum Color {
@@ -309,6 +329,22 @@ static assert(isInputRange!CounterRange);
 static assert(!isInputRange!SamplePoint);
 static assert(!isInputRange!int);
 
+// Reflection: tupleof.length, allMembers.length, CopyTypeQualifiers, isCopyable, hasIndirections
+static assert(FieldCount!SamplePoint == 2);
+static assert(MemberCount!SamplePoint == 3);
+static assert(SamplePoint.tupleof.length == 2);
+static assert(__traits(allMembers, SamplePoint).length == 3);
+static assert(is(CopyTypeQualifiers!(const int, double) == const(double)));
+static assert(is(CopyTypeQualifiers!(immutable int, double) == immutable(double)));
+static assert(is(CopyTypeQualifiers!(int, double) == double));
+static assert(isCopyable!int);
+static assert(isCopyable!SamplePoint);
+static assert(hasIndirections!(int*));
+static assert(hasIndirections!(int[]));
+static assert(hasIndirections!(int delegate(int)));
+static assert(!hasIndirections!int);
+static assert(!hasIndirections!SamplePoint);
+
 int classify(T)() if (isIntegral!T) { return 1; }
 int classify(T)() if (isFloatingPoint!T) { return 2; }
 int classify(T)() if (isPointer!T) { return 3; }
@@ -345,6 +381,29 @@ extern (C) int main() {
 
   typeof(sp.x) xcopy = sp.x + 1;
   assert(xcopy == 13);
+
+  // Compile-time reflection loop over __traits(allMembers, SamplePoint)
+  int member_count = 0;
+  int field_sum = 0;
+  static foreach (m; __traits(allMembers, SamplePoint)) {
+    member_count = member_count + 1;
+    static if (is(typeof(__traits(getMember, SamplePoint, m)) == int)) {
+      field_sum = field_sum + __traits(getMember, sp, m);
+    }
+  }
+  assert(member_count == 3);
+  assert(field_sum == 42);
+
+  // Compile-time reflection loop over sp.tupleof[i]
+  int tuple_sum = 0;
+  int idx_sum = 0;
+  assert(sp.tupleof.length == 2);
+  static foreach (i; 0 .. SamplePoint.tupleof.length) {
+    tuple_sum = tuple_sum + sp.tupleof[i];
+    idx_sum = idx_sum + cast(int) i;
+  }
+  assert(tuple_sum == 42);
+  assert(idx_sum == 1);
 
   printf("std.traits (-betterC) tests passed!\n");
   return 0;
