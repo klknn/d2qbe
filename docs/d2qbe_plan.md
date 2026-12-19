@@ -333,6 +333,9 @@ flowchart LR
 * **TDD Verification**:
   * Unit tests: multi-param `TemplateSymbol`, value-param substitution (`Vec!(int, 4)`), `is(int == int)` / `is(int == float)`, constraint filtering.
   * Integration (`test/run.sh`): `struct Pair(K, V)`, `struct FixedArray(T, int N)`, shorthand function template `T clamp(T)(T v, T lo, T hi)`, constrained template overloads (`if (is(T == int))` vs `if (is(T == double))`).
+* **Milestone — `std.traits` (`-betterC` subset) Full Support**:
+  * **Goal**: Compile and pass the official Phobos `std.traits` `-betterC`-compatible `unittest` suite (e.g. `isIntegral`, `isFloatingPoint`, `isNumeric`, `isSigned`/`isUnsigned`, `isPointer`, `isArray`/`isStaticArray`/`isDynamicArray`, `isSomeChar`, `isBoolean`, `isCallable`/`ReturnType`/`Parameters`, `Unqual`, `CopyTypeQualifiers`, `hasMember`, `FieldTypeTuple`, `EnumMembers`, etc. — excluding GC/class/TypeInfo-only traits).
+  * **Key Enablers**: Full `is(...)` expression forms (`is(T U : V)`, `is(T == struct/union/enum/function/delegate/return/const/immutable/shared/inout)`), `__traits(...)` (`compiles`, `allMembers`, `getMember`, `isIntegral`, `isArithmetic`, `isUnsigned`, `isStaticArray`, `isPOD`, `identifier`, `parent`), `enum` / `alias` eponymous templates, `AliasSeq` / variadic template tuples, and `typeof` / qualifier stripping.
 
 ---
 
