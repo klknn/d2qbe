@@ -47,12 +47,25 @@ bool ctfe_lvalue_var(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
 bool ctfe_lvalue_index(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   CtfeValue idx_v;
   if (!ctfe_eval_expr(frame, node.rhs, &idx_v)) return false;
-  int idx = idx_v.int_val;
+  int idx = cast(int) idx_v.int_val;
 
   if (node.lhs.kind == NodeKind.NK_lvar || node.lhs.kind == NodeKind.NK_dot ||
       node.lhs.kind == NodeKind.NK_index) {
     CtfeLValue base_lv;
     if (!ctfe_eval_lvalue(frame, node.lhs, &base_lv)) return false;
+    if (base_lv.type.is_slice) {
+      long slen = *(cast(long*) base_lv.addr);
+      char* sptr = *(cast(char**) (base_lv.addr + 8));
+      if (!sptr || idx < 0 || idx >= cast(int) slen) {
+        ctfe_set_error("slice index out of bounds in CTFE");
+        return false;
+      }
+      Type elem_t = base_lv.type;
+      elem_t.is_slice = false;
+      out_lval.addr = sptr + idx * get_type_size(&elem_t);
+      out_lval.type = elem_t;
+      return true;
+    }
     if (base_lv.type.array_dims > 0) {
       if (idx < 0 || idx >= base_lv.type.array_sizes[0]) {
         ctfe_set_error("array index out of bounds in CTFE");
@@ -80,6 +93,17 @@ bool ctfe_lvalue_index(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
 
   CtfeValue base_v;
   if (!ctfe_eval_expr(frame, node.lhs, &base_v)) return false;
+  if (base_v.kind == CtfeValKind.CV_slice) {
+    if (!base_v.ptr_val || idx < 0 || idx >= base_v.slice_len) {
+      ctfe_set_error("slice index out of bounds in CTFE");
+      return false;
+    }
+    Type elem_t = base_v.type;
+    elem_t.is_slice = false;
+    out_lval.addr = base_v.ptr_val + idx * get_type_size(&elem_t);
+    out_lval.type = elem_t;
+    return true;
+  }
   if (base_v.kind != CtfeValKind.CV_ptr || !base_v.ptr_val) {
     ctfe_set_error("cannot index non-array/non-pointer in CTFE");
     return false;
@@ -145,20 +169,43 @@ bool ctfe_eval_lvalue(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
 // --- Expression helpers ---
 
 bool ctfe_eval_dot(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
-  if (node.ident && node.ident.len == 6) {
-    if (strncmp(node.ident.str, "length", 6) == 0) {
-      CtfeLValue lv;
-      if (ctfe_eval_lvalue(frame, node.lhs, &lv) && lv.type.array_dims > 0) {
-        ctfe_make_int(lv.type.array_sizes[0], out_val);
-        return true;
-      }
-    }
-    if (strncmp(node.ident.str, "sizeof", 6) == 0) {
+  if (node.ident && node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) {
+    if (node.lhs.kind == NodeKind.NK_lvar || node.lhs.kind == NodeKind.NK_dot || node.lhs.kind == NodeKind.NK_index) {
       CtfeLValue lv;
       if (ctfe_eval_lvalue(frame, node.lhs, &lv)) {
-        ctfe_make_int(get_type_size(&lv.type), out_val);
-        return true;
+        if (lv.type.is_slice) {
+          ctfe_make_long(*(cast(long*) lv.addr), out_val);
+          return true;
+        }
+        if (lv.type.array_dims > 0) {
+          ctfe_make_int(lv.type.array_sizes[0], out_val);
+          return true;
+        }
       }
+    }
+    CtfeValue base_v;
+    if (ctfe_eval_expr(frame, node.lhs, &base_v) && base_v.kind == CtfeValKind.CV_slice) {
+      ctfe_make_int(base_v.slice_len, out_val);
+      return true;
+    }
+  }
+  if (node.ident && node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
+    CtfeValue base_v;
+    if (ctfe_eval_expr(frame, node.lhs, &base_v) &&
+        (base_v.kind == CtfeValKind.CV_slice || base_v.kind == CtfeValKind.CV_ptr)) {
+      Type pt = base_v.type;
+      pt.is_slice = false;
+      pt.array_dims = 0;
+      pt.ptr_depth++;
+      ctfe_make_ptr(base_v.ptr_val, &pt, out_val);
+      return true;
+    }
+  }
+  if (node.ident && node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
+    CtfeLValue lv;
+    if (ctfe_eval_lvalue(frame, node.lhs, &lv)) {
+      ctfe_make_int(get_type_size(&lv.type), out_val);
+      return true;
     }
   }
   CtfeLValue lv;
@@ -174,12 +221,22 @@ bool ctfe_eval_cast(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
     ctfe_make_ptr(inner.ptr_val, &node.type, out_val);
     return true;
   }
-  int v = inner.int_val;
+  if (ctfe_is_float_type(&node.type)) {
+    double fv = ctfe_as_double(&inner);
+    if (strcmp(node.type.name, "float") == 0) fv = cast(double) (cast(float) fv);
+    ctfe_make_float(fv, &node.type, out_val);
+    return true;
+  }
+  long v = (inner.kind == CtfeValKind.CV_float) ? cast(long) inner.float_val : inner.int_val;
   if (strcmp(node.type.name, "bool") == 0) v = (v != 0) ? 1 : 0;
-  else if (strcmp(node.type.name, "char") == 0) v = cast(int) (cast(char) v);
-  else if (strcmp(node.type.name, "ubyte") == 0) v = cast(int) (cast(ubyte) v);
-  else if (strcmp(node.type.name, "ushort") == 0) v = cast(int) (cast(ushort) v);
-  ctfe_make_int(v, out_val);
+  else if (strcmp(node.type.name, "byte") == 0) v = cast(long) (cast(byte) v);
+  else if (strcmp(node.type.name, "char") == 0) v = cast(long) (cast(char) v);
+  else if (strcmp(node.type.name, "ubyte") == 0) v = cast(long) (cast(ubyte) v);
+  else if (strcmp(node.type.name, "short") == 0) v = cast(long) (cast(short) v);
+  else if (strcmp(node.type.name, "ushort") == 0) v = cast(long) (cast(ushort) v);
+  else if (strcmp(node.type.name, "int") == 0) v = cast(long) (cast(int) v);
+  else if (strcmp(node.type.name, "uint") == 0) v = cast(long) (cast(uint) v);
+  ctfe_make_long(v, out_val);
   out_val.type = node.type;
   return true;
 }
@@ -210,8 +267,21 @@ bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   if (!ctfe_eval_expr(frame, node.lhs, &lhs_v)) return false;
   if (!ctfe_eval_expr(frame, node.rhs, &rhs_v)) return false;
 
+  if (lhs_v.kind == CtfeValKind.CV_float || rhs_v.kind == CtfeValKind.CV_float) {
+    double fa = ctfe_as_double(&lhs_v);
+    double fb = ctfe_as_double(&rhs_v);
+    if (node.kind == NodeKind.NK_add) { ctfe_make_float(fa + fb, null, out_val); return true; }
+    if (node.kind == NodeKind.NK_sub) { ctfe_make_float(fa - fb, null, out_val); return true; }
+    if (node.kind == NodeKind.NK_mul) { ctfe_make_float(fa * fb, null, out_val); return true; }
+    if (node.kind == NodeKind.NK_div) { ctfe_make_float(fa / fb, null, out_val); return true; }
+    if (node.kind == NodeKind.NK_lt_op) { ctfe_make_int(fa < fb ? 1 : 0, out_val); return true; }
+    if (node.kind == NodeKind.NK_le) { ctfe_make_int(fa <= fb ? 1 : 0, out_val); return true; }
+    if (node.kind == NodeKind.NK_eq) { ctfe_make_int(fa == fb ? 1 : 0, out_val); return true; }
+    if (node.kind == NodeKind.NK_ne) { ctfe_make_int(fa != fb ? 1 : 0, out_val); return true; }
+  }
+
   if (lhs_v.kind == CtfeValKind.CV_ptr && rhs_v.kind == CtfeValKind.CV_int) {
-    int offset = rhs_v.int_val * ctfe_elem_size(&lhs_v.type);
+    int offset = cast(int) rhs_v.int_val * ctfe_elem_size(&lhs_v.type);
     if (node.kind == NodeKind.NK_add || node.kind == NodeKind.NK_sub) {
       *out_val = lhs_v;
       out_val.ptr_val = (node.kind == NodeKind.NK_add) ? (lhs_v.ptr_val + offset) : (lhs_v.ptr_val - offset);
@@ -223,9 +293,9 @@ bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
     if (node.kind == NodeKind.NK_ne) { ctfe_make_int(lhs_v.ptr_val != rhs_v.ptr_val ? 1 : 0, out_val); return true; }
   }
 
-  int a = lhs_v.int_val;
-  int b = rhs_v.int_val;
-  int res = 0;
+  long a = lhs_v.int_val;
+  long b = rhs_v.int_val;
+  long res = 0;
   if (node.kind == NodeKind.NK_add) res = a + b;
   else if (node.kind == NodeKind.NK_sub) res = a - b;
   else if (node.kind == NodeKind.NK_mul) res = a * b;
@@ -244,7 +314,7 @@ bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   else if (node.kind == NodeKind.NK_bitwise_xor) res = a ^ b;
   else if (node.kind == NodeKind.NK_lshift) res = a << b;
   else if (node.kind == NodeKind.NK_rshift) res = a >> b;
-  ctfe_make_int(res, out_val);
+  ctfe_make_long(res, out_val);
   return true;
 }
 
@@ -256,18 +326,26 @@ bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
 
   if (node.lhs && node.lhs.kind == NodeKind.NK_dot) {
     CtfeLValue recv_lv;
-    if (!ctfe_eval_lvalue(frame, node.lhs.lhs, &recv_lv)) return false;
-    char* this_ptr = recv_lv.type.ptr_depth > 0 ? *(cast(char**) recv_lv.addr) : recv_lv.addr;
-    const(char)* struct_name = recv_lv.type.name;
-    if (!struct_name) {
-      ctfe_set_error("cannot resolve receiver type for member call in CTFE");
-      return false;
+    if (ctfe_eval_lvalue(frame, node.lhs.lhs, &recv_lv)) {
+      char* this_ptr = recv_lv.type.ptr_depth > 0 ? *(cast(char**) recv_lv.addr) : recv_lv.addr;
+      const(char)* struct_name = recv_lv.type.name;
+      if (struct_name) {
+        char[256] mangled_buf;
+        snprintf(&mangled_buf[0], 256, "_D_struct_%s_%.*s", struct_name, node.lhs.ident.len, node.lhs.ident.str);
+        Node* fn = ctfe_find_defun(&mangled_buf[0], cast(int) strlen(&mangled_buf[0]), arg_count + 1);
+        if (fn) return ctfe_call_defun(fn, frame, &node.args, this_ptr, struct_name, depth, out_val);
+      }
     }
-    char[256] mangled_buf;
-    snprintf(&mangled_buf[0], 256, "_D_struct_%s_%.*s", struct_name, node.lhs.ident.len, node.lhs.ident.str);
-    Node* fn = ctfe_find_defun(&mangled_buf[0], cast(int) strlen(&mangled_buf[0]), arg_count + 1);
-    if (!fn) { ctfe_set_error("undefined member function in CTFE"); return false; }
-    return ctfe_call_defun(fn, frame, &node.args, this_ptr, struct_name, depth, out_val);
+    // UFCS fallback: x.f(args...) -> f(x, args...)
+    ctfe_failed = false;
+    ctfe_error_msg[0] = 0;
+    Node* ufcs_fn = ctfe_find_defun(node.lhs.ident.str, node.lhs.ident.len, arg_count + 1);
+    if (!ufcs_fn) { ctfe_set_error("undefined member/UFCS function in CTFE"); return false; }
+    NodeList ufcs_args;
+    ufcs_args.value = node.lhs.lhs;
+    ufcs_args.next = null;
+    if (node.args.value) ufcs_args.next = &node.args;
+    return ctfe_call_defun(ufcs_fn, frame, &ufcs_args, null, null, depth, out_val);
   }
 
   if (!node.ident) { ctfe_set_error("invalid function call in CTFE"); return false; }
@@ -296,12 +374,79 @@ bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return ctfe_call_defun(fn, frame, &node.args, null, null, depth, out_val);
 }
 
+/// Evaluates a slice expression `base[lo .. hi]` into a `CV_slice` value.
+bool ctfe_eval_slice(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
+  CtfeValue lo_v;
+  CtfeValue hi_v;
+  if (!ctfe_eval_expr(frame, node.rhs, &lo_v) || !ctfe_eval_expr(frame, node.cond, &hi_v)) return false;
+  int lo = cast(int) lo_v.int_val;
+  int hi = cast(int) hi_v.int_val;
+
+  CtfeValue base_v;
+  if (!ctfe_eval_expr(frame, node.lhs, &base_v)) return false;
+  char* base_ptr = base_v.ptr_val;
+  int base_len = -1;
+  Type elem_t = base_v.type;
+  if (base_v.kind == CtfeValKind.CV_slice) {
+    base_len = base_v.slice_len;
+    elem_t.is_slice = false;
+  } else if (base_v.kind == CtfeValKind.CV_ptr && base_v.type.array_dims > 0) {
+    base_len = base_v.type.array_sizes[0];
+    ctfe_pop_array_dim(&elem_t);
+  } else if (base_v.kind == CtfeValKind.CV_ptr && base_v.type.ptr_depth > 0) {
+    elem_t.ptr_depth--;
+  } else {
+    ctfe_set_error("cannot slice non-array/non-slice in CTFE");
+    return false;
+  }
+  if (lo < 0 || hi < lo || (base_len >= 0 && hi > base_len)) {
+    ctfe_set_error("slice bounds out of range in CTFE");
+    return false;
+  }
+  int esz = get_type_size(&elem_t);
+  ctfe_make_slice(base_ptr + lo * esz, hi - lo, &elem_t, out_val);
+  return true;
+}
+
 /// Evaluates an arbitrary expression AST node to a `CtfeValue`.
 bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   if (!ctfe_step()) return false;
   if (!node) { ctfe_make_void(out_val); return true; }
 
   if (node.kind == NodeKind.NK_num) { ctfe_make_int(node.val, out_val); return true; }
+  if (node.kind == NodeKind.NK_float_num) {
+    char[64] fbuf;
+    int flen = node.ident.len < 63 ? node.ident.len : 63;
+    memcpy(&fbuf[0], node.ident.str, flen);
+    fbuf[flen] = '\0';
+    ctfe_make_float(strtod(&fbuf[0], null), null, out_val);
+    return true;
+  }
+  if (node.kind == NodeKind.NK_str_literal) {
+    char* sbuf = cast(char*) calloc(1, node.ident.len + 1);
+    int out_len = 0;
+    for (int i = 0; i < node.ident.len; i++) {
+      if (node.ident.str[i] == '\\' && i + 1 < node.ident.len) {
+        i++;
+        char c = node.ident.str[i];
+        if (c == 'n') sbuf[out_len++] = '\n';
+        else if (c == 't') sbuf[out_len++] = '\t';
+        else if (c == 'r') sbuf[out_len++] = '\r';
+        else if (c == '0') sbuf[out_len++] = '\0';
+        else sbuf[out_len++] = c;
+      } else {
+        sbuf[out_len++] = node.ident.str[i];
+      }
+    }
+    sbuf[out_len] = '\0';
+    Type ct;
+    ctfe_init_int_type(&ct);
+    ct.name = "char";
+    ct.qualifiers = QUAL_CONST;
+    ctfe_make_slice(sbuf, out_len, &ct, out_val);
+    return true;
+  }
+  if (node.kind == NodeKind.NK_slice) return ctfe_eval_slice(frame, node, out_val);
   if (node.kind == NodeKind.NK_dot) return ctfe_eval_dot(frame, node, out_val);
   if (node.kind == NodeKind.NK_cast_) return ctfe_eval_cast(frame, node, out_val);
   if (node.kind == NodeKind.NK_funcall) return ctfe_eval_funcall(frame, node, out_val);
@@ -340,7 +485,7 @@ bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   if (node.kind == NodeKind.NK_bitwise_not) {
     CtfeValue v;
     if (!ctfe_eval_expr(frame, node.lhs, &v)) return false;
-    ctfe_make_int(~v.int_val, out_val);
+    ctfe_make_long(~v.int_val, out_val);
     return true;
   }
   if (node.kind == NodeKind.NK_logical_and || node.kind == NodeKind.NK_logical_or) {
@@ -472,6 +617,77 @@ bool ctfe_exec_switch(CtfeFrame* frame, Node* node) {
   return true;
 }
 
+/// Executes a `do { ... } while (cond);` loop statement inside CTFE.
+bool ctfe_exec_do_while(CtfeFrame* frame, Node* node) {
+  while (true) {
+    if (!ctfe_step()) return false;
+    if (!ctfe_exec_stmt(frame, node.then)) return false;
+    if (frame.flow == CtfeFlow.FlowBreak) { frame.flow = CtfeFlow.FlowNone; break; }
+    if (frame.flow == CtfeFlow.FlowContinue) frame.flow = CtfeFlow.FlowNone;
+    if (frame.flow == CtfeFlow.FlowReturn) break;
+    CtfeValue cv;
+    if (!ctfe_eval_expr(frame, node.cond, &cv)) return false;
+    if (!ctfe_is_truthy(&cv)) break;
+  }
+  return true;
+}
+
+/// Executes a `foreach` or `foreach_reverse` over a static array or slice inside CTFE.
+bool ctfe_exec_foreach(CtfeFrame* frame, Node* node) {
+  CtfeValue agg;
+  if (!ctfe_eval_expr(frame, node.lhs, &agg)) return false;
+  char* base_ptr = agg.ptr_val;
+  int len = 0;
+  Type elem_t = agg.type;
+  if (agg.kind == CtfeValKind.CV_slice) {
+    len = agg.slice_len;
+    elem_t.is_slice = false;
+  } else if (agg.kind == CtfeValKind.CV_ptr && agg.type.array_dims > 0) {
+    len = agg.type.array_sizes[0];
+    ctfe_pop_array_dim(&elem_t);
+  } else {
+    ctfe_set_error("unsupported foreach aggregate in CTFE");
+    return false;
+  }
+  int esz = get_type_size(&elem_t);
+  bool rev = (node.val != 0);
+  for (int step = 0; step < len; step++) {
+    int i = rev ? (len - 1 - step) : step;
+    int saved_locals = frame.locals_count;
+    if (node.params[0]) {
+      Type it;
+      ctfe_init_int_type(&it);
+      CtfeVar* iv = ctfe_add_var(frame, node.params[0], &it, false, null);
+      if (!iv) { ctfe_pop_locals(frame, saved_locals); return false; }
+      CtfeValue idx_val;
+      ctfe_make_int(i, &idx_val);
+      ctfe_write_mem(iv.storage, &iv.type, &idx_val);
+    }
+    char* elem_addr = base_ptr + i * esz;
+    if (node.type.is_ref) {
+      if (!ctfe_add_var(frame, node.ident, &elem_t, true, elem_addr)) {
+        ctfe_pop_locals(frame, saved_locals);
+        return false;
+      }
+    } else {
+      CtfeValue ev;
+      if (!ctfe_read_mem(elem_addr, &elem_t, &ev)) { ctfe_pop_locals(frame, saved_locals); return false; }
+      CtfeVar* lv = ctfe_add_var(frame, node.ident, &elem_t, false, null);
+      if (!lv || !ctfe_write_mem(lv.storage, &lv.type, &ev)) {
+        ctfe_pop_locals(frame, saved_locals);
+        return false;
+      }
+    }
+    bool ok = ctfe_exec_stmt(frame, node.then);
+    ctfe_pop_locals(frame, saved_locals);
+    if (!ok) return false;
+    if (frame.flow == CtfeFlow.FlowBreak) { frame.flow = CtfeFlow.FlowNone; break; }
+    if (frame.flow == CtfeFlow.FlowContinue) { frame.flow = CtfeFlow.FlowNone; continue; }
+    if (frame.flow == CtfeFlow.FlowReturn) break;
+  }
+  return true;
+}
+
 /// Executes a single statement node in `frame`, propagating return/break/continue flow.
 bool ctfe_exec_stmt(CtfeFrame* frame, Node* node) {
   if (!ctfe_step()) return false;
@@ -479,16 +695,33 @@ bool ctfe_exec_stmt(CtfeFrame* frame, Node* node) {
 
   if (node.kind == NodeKind.NK_block) {
     int saved_locals = frame.locals_count;
+    Node*[16] defers;
+    int defer_count = 0;
+    bool ok = true;
     for (NodeList* curr = &node.statements; curr && curr.value; curr = curr.next) {
-      if (!ctfe_exec_stmt(frame, curr.value)) { ctfe_pop_locals(frame, saved_locals); return false; }
+      if (curr.value.kind == NodeKind.NK_scope_exit) {
+        if (defer_count < 16) defers[defer_count++] = curr.value.lhs;
+        continue;
+      }
+      if (!ctfe_exec_stmt(frame, curr.value)) { ok = false; break; }
       if (frame.flow != CtfeFlow.FlowNone) break;
     }
+    if (ok && defer_count > 0) {
+      CtfeFlow saved_flow = frame.flow;
+      frame.flow = CtfeFlow.FlowNone;
+      for (int di = defer_count - 1; di >= 0; di--) {
+        if (!ctfe_exec_stmt(frame, defers[di])) { ok = false; break; }
+      }
+      if (frame.flow == CtfeFlow.FlowNone) frame.flow = saved_flow;
+    }
     ctfe_pop_locals(frame, saved_locals);
-    return true;
+    return ok;
   }
   if (node.kind == NodeKind.NK_var_decl) return ctfe_exec_var_decl(frame, node);
   if (node.kind == NodeKind.NK_while_) return ctfe_exec_while(frame, node);
+  if (node.kind == NodeKind.NK_do_while) return ctfe_exec_do_while(frame, node);
   if (node.kind == NodeKind.NK_for_) return ctfe_exec_for(frame, node);
+  if (node.kind == NodeKind.NK_foreach) return ctfe_exec_foreach(frame, node);
   if (node.kind == NodeKind.NK_switch_) return ctfe_exec_switch(frame, node);
   if (node.kind == NodeKind.NK_if_) {
     CtfeValue cv;
@@ -597,7 +830,7 @@ bool ctfe_try_eval(Node* node, int* out_val) {
     *out_val = 0;
     return false;
   }
-  *out_val = val.int_val;
+  *out_val = cast(int) val.int_val;
   return true;
 }
 
@@ -714,5 +947,28 @@ unittest {
   assert(lookup_constant(&tS5, &s5_val) && s5_val == 25);
   assert(find_function("_D_ok_fn") != null);
   assert(find_function("_D_bad_fn") == null);
+  ctfe_reset_test_state();
+}
+
+unittest {
+  int res = 0;
+  ctfe_reset_test_state();
+  user_input = cast(char*) "int ctfe_str_sum(const(char)[] s) { int acc = 0; foreach (c; s) acc += cast(int) c; return acc; } int ctfe_slice_test() { int[5] a; for (int i = 0; i < 5; i++) a[i] = i + 1; int[] sub = a[1 .. 4]; foreach (ref x; sub) x = x * 10; int total = 0; foreach_reverse (i, v; sub) total += v + i; return total; } int ctfe_float_sqrt_x100(double x) { double g = x; for (int i = 0; i < 12; i++) g = 0.5 * (g + x / g); return cast(int)(g * 100.0 + 0.5); } int ctfe_do_scope() { int v = 1; { scope(exit) v = v * 10; do { v += 2; } while (v < 5); } return v; } int dbl(int x) { return x * 2; } int ctfe_ufcs(int x) { return x.dbl() + 1; } int ctfe_long_shift() { long x = 1; x = x << 35; return cast(int)(x >> 32); }";
+  token = tokenize(user_input);
+  program();
+  user_input = cast(char*) "ctfe_str_sum(\"ABC\")"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 198);
+  user_input = cast(char*) "\"hello\".length"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 5);
+  user_input = cast(char*) "ctfe_slice_test()"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 93);
+  user_input = cast(char*) "ctfe_float_sqrt_x100(9.0)"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 300);
+  user_input = cast(char*) "ctfe_do_scope()"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 50);
+  user_input = cast(char*) "ctfe_ufcs(20)"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 41);
+  user_input = cast(char*) "ctfe_long_shift()"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 8);
   ctfe_reset_test_state();
 }

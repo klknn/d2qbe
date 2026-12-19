@@ -11,6 +11,7 @@ extern (C) size_t strlen(const char* s);
 extern (C) int strncmp(const char* s1, const char* s2, size_t n);
 extern (C) int memcmp(const void* s1, const void* s2, size_t n);
 extern (C) int strtol(const char* nptr, char** endptr, int base);
+extern (C) double strtod(const char* nptr, char** endptr);
 extern (C) int isspace(int c);
 extern (C) int isdigit(int c);
 extern (C) char* strchr(const char* s, int c);

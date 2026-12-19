@@ -14,14 +14,18 @@ import d2qbe.tokenize;
 enum CtfeValKind {
   CV_void,
   CV_int,
+  CV_float,
   CV_ptr,
+  CV_slice,
   CV_struct,
 }
 
 struct CtfeValue {
   CtfeValKind kind;
-  int int_val;
+  long int_val;
+  double float_val;
   char* ptr_val;
+  int slice_len;
   int struct_size;
   Type type;
 }
@@ -79,9 +83,11 @@ bool ctfe_step() {
   return true;
 }
 
-/// Returns true if a CTFE value is non-zero (or non-null for pointers).
+/// Returns true if a CTFE value is non-zero (or non-null/non-empty).
 bool ctfe_is_truthy(CtfeValue* v) {
   if (v.kind == CtfeValKind.CV_ptr) return v.ptr_val != null;
+  if (v.kind == CtfeValKind.CV_slice) return v.slice_len > 0;
+  if (v.kind == CtfeValKind.CV_float) return v.float_val != 0.0;
   return v.int_val != 0;
 }
 
@@ -108,25 +114,75 @@ void ctfe_init_int_type(Type* t) {
   t.is_slice = false;
   t.is_ref = false;
   t.fn_type_id = 0;
+  t.qualifiers = 0;
   for (int i = 0; i < 5; i++) {
     t.array_sizes[i] = 0;
   }
 }
 
-/// Constructs an integer `CtfeValue` with value `v`.
-void ctfe_make_int(int v, CtfeValue* out_val) {
+/// Constructs a 64-bit integer `CtfeValue` with value `v`.
+void ctfe_make_long(long v, CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_int;
   out_val.int_val = v;
+  out_val.float_val = 0.0;
   out_val.ptr_val = null;
+  out_val.slice_len = 0;
   out_val.struct_size = 0;
   ctfe_init_int_type(&out_val.type);
+}
+
+/// Constructs an integer `CtfeValue` with value `v`.
+void ctfe_make_int(int v, CtfeValue* out_val) {
+  ctfe_make_long(cast(long) v, out_val);
+}
+
+/// Constructs a floating-point `CtfeValue` with value `v`.
+void ctfe_make_float(double v, Type* t, CtfeValue* out_val) {
+  out_val.kind = CtfeValKind.CV_float;
+  out_val.int_val = 0;
+  out_val.float_val = v;
+  out_val.ptr_val = null;
+  out_val.slice_len = 0;
+  out_val.struct_size = 0;
+  if (t) {
+    out_val.type = *t;
+  } else {
+    ctfe_init_int_type(&out_val.type);
+    out_val.type.name = "double";
+  }
+}
+
+/// Constructs a slice `CtfeValue` pointing to `ptr` with `len` elements of type `t`.
+void ctfe_make_slice(char* ptr, int len, Type* t, CtfeValue* out_val) {
+  out_val.kind = CtfeValKind.CV_slice;
+  out_val.int_val = 0;
+  out_val.float_val = 0.0;
+  out_val.ptr_val = ptr;
+  out_val.slice_len = len;
+  out_val.struct_size = 0;
+  out_val.type = *t;
+  out_val.type.is_slice = true;
+}
+
+/// Returns true if `t` is a bare `float` or `double` scalar type.
+bool ctfe_is_float_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.array_dims > 0 || t.is_slice) return false;
+  return strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
+}
+
+/// Converts a numeric `CtfeValue` to `double`.
+double ctfe_as_double(CtfeValue* v) {
+  if (v.kind == CtfeValKind.CV_float) return v.float_val;
+  return cast(double) v.int_val;
 }
 
 /// Constructs a void `CtfeValue`.
 void ctfe_make_void(CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_void;
   out_val.int_val = 0;
+  out_val.float_val = 0.0;
   out_val.ptr_val = null;
+  out_val.slice_len = 0;
   out_val.struct_size = 0;
   ctfe_init_int_type(&out_val.type);
   out_val.type.name = "void";
@@ -136,7 +192,9 @@ void ctfe_make_void(CtfeValue* out_val) {
 void ctfe_make_ptr(char* p, Type* t, CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_ptr;
   out_val.int_val = 0;
+  out_val.float_val = 0.0;
   out_val.ptr_val = p;
+  out_val.slice_len = 0;
   out_val.struct_size = 0;
   out_val.type = *t;
 }
@@ -178,6 +236,12 @@ bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
     ctfe_set_error("null pointer dereference in CTFE");
     return false;
   }
+  if (t.is_slice) {
+    long slen = *(cast(long*) addr);
+    char* sptr = *(cast(char**) (addr + 8));
+    ctfe_make_slice(sptr, cast(int) slen, t, out_val);
+    return true;
+  }
   if (t.ptr_depth > 0) {
     char** pp = cast(char**) addr;
     ctfe_make_ptr(*pp, t, out_val);
@@ -187,6 +251,11 @@ bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
     ctfe_make_ptr(addr, t, out_val);
     return true;
   }
+  if (ctfe_is_float_type(t)) {
+    double fv = (strcmp(t.name, "float") == 0) ? cast(double) (*(cast(float*) addr)) : *(cast(double*) addr);
+    ctfe_make_float(fv, t, out_val);
+    return true;
+  }
   if (ctfe_is_struct_type(t)) {
     StructType* st = find_struct(t.name);
     int sz = st.size > 0 ? st.size : 1;
@@ -194,25 +263,29 @@ bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
     memcpy(copy_buf, addr, sz);
     out_val.kind = CtfeValKind.CV_struct;
     out_val.int_val = 0;
+    out_val.float_val = 0.0;
     out_val.ptr_val = copy_buf;
+    out_val.slice_len = 0;
     out_val.struct_size = sz;
     out_val.type = *t;
     return true;
   }
   int sz = get_type_size(t);
-  int iv = 0;
+  long iv = 0;
   if (sz == 1) {
     if (strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "bool") == 0) {
-      iv = cast(int) (*(cast(ubyte*) addr));
+      iv = cast(long) (*(cast(ubyte*) addr));
     } else {
-      iv = cast(int) (*addr);
+      iv = cast(long) (*addr);
     }
   } else if (sz == 2) {
-    iv = cast(int) (*(cast(ushort*) addr));
+    iv = cast(long) (*(cast(ushort*) addr));
+  } else if (sz == 8) {
+    iv = *(cast(long*) addr);
   } else {
-    iv = *(cast(int*) addr);
+    iv = cast(long) (*(cast(int*) addr));
   }
-  ctfe_make_int(iv, out_val);
+  ctfe_make_long(iv, out_val);
   out_val.type = *t;
   return true;
 }
@@ -223,9 +296,32 @@ bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
     ctfe_set_error("null pointer write in CTFE");
     return false;
   }
+  if (t.is_slice) {
+    long slen = 0;
+    char* sptr = null;
+    if (val.kind == CtfeValKind.CV_slice) {
+      slen = cast(long) val.slice_len;
+      sptr = val.ptr_val;
+    } else if (val.kind == CtfeValKind.CV_ptr && val.type.array_dims > 0) {
+      slen = cast(long) val.type.array_sizes[0];
+      sptr = val.ptr_val;
+    } else {
+      slen = 0;
+      sptr = val.ptr_val;
+    }
+    *(cast(long*) addr) = slen;
+    *(cast(char**) (addr + 8)) = sptr;
+    return true;
+  }
   if (t.ptr_depth > 0) {
     char** pp = cast(char**) addr;
     *pp = val.ptr_val;
+    return true;
+  }
+  if (ctfe_is_float_type(t)) {
+    double fv = ctfe_as_double(val);
+    if (strcmp(t.name, "float") == 0) *(cast(float*) addr) = cast(float) fv;
+    else *(cast(double*) addr) = fv;
     return true;
   }
   if (ctfe_is_struct_type(t)) {
@@ -243,8 +339,10 @@ bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
     *addr = (strcmp(t.name, "bool") == 0) ? (val.int_val != 0 ? 1 : 0) : cast(char) val.int_val;
   } else if (sz == 2) {
     *(cast(ushort*) addr) = cast(ushort) val.int_val;
+  } else if (sz == 8) {
+    *(cast(long*) addr) = val.int_val;
   } else {
-    *(cast(int*) addr) = val.int_val;
+    *(cast(int*) addr) = cast(int) val.int_val;
   }
   return true;
 }
@@ -317,7 +415,7 @@ CtfeVar* ctfe_add_var(CtfeFrame* frame, const(Token)* ident, Type* t, bool is_re
     v.owns_storage = false;
   } else {
     int sz = get_type_size(t);
-    int alloc_sz = sz < 8 ? 8 : sz;
+    int alloc_sz = sz < 16 ? 16 : sz;
     v.storage = cast(char*) calloc(1, alloc_sz);
     v.storage_size = alloc_sz;
     v.owns_storage = true;

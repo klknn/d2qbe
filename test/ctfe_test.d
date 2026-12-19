@@ -94,6 +94,75 @@ int get_loop_bound() {
     return 4;
 }
 
+// String, slice, foreach, foreach_reverse, ref, float/double, long, do-while, scope(exit), UFCS in CTFE
+int ctfe_cstrlen(const(char)* s) {
+    int n = 0;
+    while (s[n] != 0) n++;
+    return n;
+}
+
+int ctfe_str_checksum(const(char)[] s) {
+    int h = 0;
+    foreach (c; s) {
+        h = h * 31 + cast(int) c;
+    }
+    return h;
+}
+
+int ctfe_subslice_sum() {
+    int[6] arr;
+    for (int i = 0; i < 6; i++) arr[i] = i + 1;
+    int[] mid = arr[1 .. 5]; // [2, 3, 4, 5]
+    foreach (ref x; mid) {
+        x = x * 2; // [4, 6, 8, 10]
+    }
+    int sum = 0;
+    foreach_reverse (i, v; mid) {
+        sum += v + cast(int) i;
+    }
+    return sum; // (10+3)+(8+2)+(6+1)+(4+0) = 34
+}
+
+int ctfe_newton_sqrt_x100(double x) {
+    double g = x;
+    for (int i = 0; i < 12; i++) {
+        g = 0.5 * (g + x / g);
+    }
+    return cast(int)(g * 100.0 + 0.5);
+}
+
+int ctfe_do_while_sum(int n) {
+    int s = 0;
+    int i = 1;
+    do {
+        s += i;
+        i++;
+    } while (i <= n);
+    return s;
+}
+
+int ctfe_scope_exit_val() {
+    int x = 3;
+    {
+        scope(exit) x += 10;
+        scope(exit) x *= 2;
+        x += 1; // 4 -> *2 = 8 -> +10 = 18
+    }
+    return x;
+}
+
+int ctfe_triple(int x) { return x * 3; }
+
+int ctfe_ufcs_chain(int x) {
+    return x.ctfe_triple() + 2;
+}
+
+int ctfe_long_bits() {
+    long v = 1;
+    v = v << 36;
+    return cast(int)(v >> 32); // 16
+}
+
 // Compile-time enum manifest constants using CTFE
 enum FIB10 = fib(10);
 enum FACT6 = fact(6);
@@ -117,6 +186,16 @@ static assert(compute_acc(5) == 15);
 static assert(array_fib(10) == 55);
 static assert(ternary_abs(-42) == 42);
 static assert(ternary_abs(7) == 7);
+static assert(ctfe_cstrlen("hello\0") == 5);
+static assert("hello".length == 5);
+static assert(ctfe_str_checksum("AB") == 65 * 31 + 66);
+static assert(ctfe_subslice_sum() == 34);
+static assert(ctfe_newton_sqrt_x100(9.0) == 300);
+static assert(ctfe_newton_sqrt_x100(2.0) == 141);
+static assert(ctfe_do_while_sum(5) == 15);
+static assert(ctfe_scope_exit_val() == 18);
+static assert(ctfe_ufcs_chain(10) == 32);
+static assert(ctfe_long_bits() == 16);
 
 // Top-level static if with CTFE condition
 static if (isPowerOf2(32)) {
