@@ -136,6 +136,9 @@ int registered_structs_count = 0;
 struct EnumInfo {
   const(char)* name;
   Type base_type;
+  const(char)*[32] member_names;
+  int[32] member_vals;
+  int member_count;
 }
 
 EnumInfo[MAX_STRUCTS] registered_enums;
@@ -151,6 +154,7 @@ void register_enum(const(char)* name, Type* base_type) {
   }
   assert(registered_enums_count < MAX_STRUCTS, "registered_enums overflow");
   registered_enums[registered_enums_count].name = name;
+  registered_enums[registered_enums_count].member_count = 0;
   if (base_type) {
     registered_enums[registered_enums_count].base_type = *base_type;
   } else {
@@ -165,6 +169,93 @@ void register_enum(const(char)* name, Type* base_type) {
     registered_enums[registered_enums_count].base_type = def_t;
   }
   registered_enums_count++;
+}
+
+/// Records a member name and value on a registered named enum.
+void add_enum_member(const(char)* enum_name, const(char)* mem_name, int val) {
+  EnumInfo* ei = find_enum(enum_name);
+  if (!ei || ei.member_count >= 32) return;
+  ei.member_names[ei.member_count] = mem_name;
+  ei.member_vals[ei.member_count] = val;
+  ei.member_count++;
+}
+
+enum MAX_SEQ_ITEMS = 16;
+enum MAX_TYPE_SEQS = 256;
+
+struct TypeSeq {
+  const(char)* name;
+  Type[MAX_SEQ_ITEMS] items;
+  int count;
+}
+
+TypeSeq[MAX_TYPE_SEQS] registered_type_seqs;
+int registered_type_seqs_count = 0;
+
+/// Registers or updates a named compile-time type sequence (for `AliasSeq` and `Parameters`).
+void register_type_seq(const(char)* name, Type* items, int count) {
+  if (!name) return;
+  if (count > MAX_SEQ_ITEMS) count = MAX_SEQ_ITEMS;
+  for (int i = 0; i < registered_type_seqs_count; i++) {
+    if (strcmp(registered_type_seqs[i].name, name) == 0) {
+      registered_type_seqs[i].count = count;
+      for (int j = 0; j < count; j++) registered_type_seqs[i].items[j] = items[j];
+      return;
+    }
+  }
+  assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
+  registered_type_seqs[registered_type_seqs_count].name = name;
+  registered_type_seqs[registered_type_seqs_count].count = count;
+  for (int j = 0; j < count; j++) registered_type_seqs[registered_type_seqs_count].items[j] = items[j];
+  registered_type_seqs_count++;
+}
+
+/// Finds a registered compile-time type sequence by name, or returns `null`.
+TypeSeq* find_type_seq(const(char)* name) {
+  if (!name) return null;
+  for (int i = 0; i < registered_type_seqs_count; i++) {
+    if (strcmp(registered_type_seqs[i].name, name) == 0) return &registered_type_seqs[i];
+  }
+  return null;
+}
+
+enum MAX_UDAS = 128;
+enum MAX_SYM_UDAS = 8;
+
+struct UDAEntry {
+  const(char)* sym_name;
+  const(char)*[MAX_SYM_UDAS] attrs;
+  int count;
+}
+
+UDAEntry[MAX_UDAS] registered_udas;
+int registered_udas_count = 0;
+
+/// Attaches a UDA attribute string to `sym_name`.
+void register_uda(const(char)* sym_name, const(char)* attr_str) {
+  if (!sym_name || !attr_str) return;
+  for (int i = 0; i < registered_udas_count; i++) {
+    if (strcmp(registered_udas[i].sym_name, sym_name) == 0) {
+      if (registered_udas[i].count < MAX_SYM_UDAS) {
+        registered_udas[i].attrs[registered_udas[i].count++] = attr_str;
+      }
+      return;
+    }
+  }
+  assert(registered_udas_count < MAX_UDAS, "registered_udas overflow");
+  registered_udas[registered_udas_count].sym_name = sym_name;
+  registered_udas[registered_udas_count].attrs[0] = attr_str;
+  registered_udas[registered_udas_count].count = 1;
+  registered_udas_count++;
+}
+
+/// Looks up the UDA list attached to `sym_name`, or returns `null`.
+UDAEntry* find_uda(const(char)* sym_name) {
+  if (!sym_name) return null;
+  for (int i = 0; i < registered_udas_count; i++) {
+    if (strcmp(registered_udas[i].sym_name, sym_name) == 0) return &registered_udas[i];
+  }
+  return null;
 }
 
 /// Finds a registered named enum descriptor, or returns `null`.
@@ -258,6 +349,7 @@ struct TemplateSymbol {
   const(char)*[MAX_TEMPLATE_PARAMS] param_names;
   bool[MAX_TEMPLATE_PARAMS] param_is_value;
   int param_count;
+  bool is_variadic_param;
   Token* body_start;
   Token* body_end;
   Token* constraint_start;
@@ -343,6 +435,9 @@ struct FunctionSymbol {
   bool is_extern_c;
   bool is_member;
   bool is_variadic;
+  bool is_nothrow;
+  bool is_pure;
+  bool is_nogc;
   int num_params;
   Type return_type;
   Type[MAX_PARAM_SIZE] params_types;
@@ -365,6 +460,9 @@ void register_function(const(char)* name, const(char)* unmangled_name, bool is_e
   registered_functions[registered_functions_count].is_extern_c = is_extern_c;
   registered_functions[registered_functions_count].is_member = is_member;
   registered_functions[registered_functions_count].is_variadic = is_variadic;
+  registered_functions[registered_functions_count].is_nothrow = false;
+  registered_functions[registered_functions_count].is_pure = false;
+  registered_functions[registered_functions_count].is_nogc = false;
   registered_functions[registered_functions_count].num_params = num_params;
   registered_functions[registered_functions_count].return_type = *return_type;
   for (int j = 0; j < num_params; j++) {
@@ -821,6 +919,8 @@ void reset_ast_state() {
   init_types();
   registered_structs_count = 0;
   registered_enums_count = 0;
+  registered_type_seqs_count = 0;
+  registered_udas_count = 0;
   parse_locals_count = 0;
   parse_globals_count = 0;
   registered_functions_count = 0;

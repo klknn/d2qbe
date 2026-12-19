@@ -143,6 +143,28 @@ enum size_t MemberCount(T) = __traits(allMembers, T).length;
 enum bool hasIndirections(T) =
   isPointer!T || isDynamicArray!T || isDelegate!T;
 
+template AliasSeq(TList...) {
+  alias AliasSeq = TList;
+}
+
+template Parameters(T) {
+  static if (is(T P == function)) alias Parameters = P;
+  else static if (is(T P == delegate)) alias Parameters = Parameters!P;
+  else static if (is(T == U*, U)) alias Parameters = Parameters!U;
+  else alias Parameters = AliasSeq!();
+}
+
+enum size_t arity(T) = Parameters!T.length;
+
+@("serializable") @("v1")
+struct TaggedRecord {
+  int id;
+  double score;
+}
+
+extern (C) int c_helper_fn(int x) nothrow @nogc { return x + 1; }
+int d_helper_fn(int x) pure nothrow { return x + 2; }
+
 alias ConstOf(T) = const(T);
 
 enum Color {
@@ -345,6 +367,29 @@ static assert(hasIndirections!(int delegate(int)));
 static assert(!hasIndirections!int);
 static assert(!hasIndirections!SamplePoint);
 
+// AliasSeq, Parameters, arity
+static assert(AliasSeq!(int, double, long).length == 3);
+static assert(is(AliasSeq!(int, double, long)[0] == int));
+static assert(is(AliasSeq!(int, double, long)[1] == double));
+static assert(is(AliasSeq!(int, double, long)[2] == long));
+static assert(arity!(int function(double, long)) == 2);
+static assert(arity!(void delegate(int)) == 1);
+static assert(is(Parameters!(int function(double, long))[0] == double));
+static assert(is(Parameters!(int function(double, long))[1] == long));
+static assert(is(Parameters!(void delegate(int))[0] == int));
+
+// Enum members reflection
+static assert(__traits(allMembers, Color).length == 3);
+static assert(__traits(allMembers, ByteFlag).length == 3);
+
+// UDAs, linkage, and function attributes
+static assert(__traits(getAttributes, TaggedRecord).length == 2);
+static assert(__traits(getLinkage, c_helper_fn) == "C");
+static assert(__traits(getLinkage, d_helper_fn) == "D");
+static assert(__traits(getFunctionAttributes, c_helper_fn).length >= 2);
+static assert(__traits(getFunctionAttributes, d_helper_fn).length >= 2);
+static assert(__traits(identifier, SamplePoint) == "SamplePoint");
+
 int classify(T)() if (isIntegral!T) { return 1; }
 int classify(T)() if (isFloatingPoint!T) { return 2; }
 int classify(T)() if (isPointer!T) { return 3; }
@@ -404,6 +449,40 @@ extern (C) int main() {
   }
   assert(tuple_sum == 42);
   assert(idx_sum == 1);
+
+  // static foreach over AliasSeq
+  int seq_size_sum = 0;
+  static foreach (T; AliasSeq!(byte, short, int, long)) {
+    seq_size_sum = seq_size_sum + cast(int) T.sizeof;
+  }
+  assert(seq_size_sum == 15);
+
+  // static foreach over enum allMembers
+  int enum_mem_count = 0;
+  static foreach (m; __traits(allMembers, Color)) {
+    enum_mem_count = enum_mem_count + 1;
+  }
+  assert(enum_mem_count == 3);
+
+  // static foreach over UDAs
+  int has_serializable = 0;
+  int has_v1 = 0;
+  static foreach (a; __traits(getAttributes, TaggedRecord)) {
+    static if (a == "serializable") has_serializable = 1;
+    static if (a == "v1") has_v1 = 1;
+  }
+  assert(has_serializable == 1);
+  assert(has_v1 == 1);
+
+  // static foreach over function attributes
+  int has_pure = 0;
+  int has_nothrow = 0;
+  static foreach (a; __traits(getFunctionAttributes, d_helper_fn)) {
+    static if (a == "pure") has_pure = 1;
+    static if (a == "nothrow") has_nothrow = 1;
+  }
+  assert(has_pure == 1);
+  assert(has_nothrow == 1);
 
   printf("std.traits (-betterC) tests passed!\n");
   return 0;

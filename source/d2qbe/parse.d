@@ -13,6 +13,61 @@ import d2qbe.c_declarations;
 import d2qbe.config;
 
 
+const(char)*[MAX_SYM_UDAS] pending_udas;
+int pending_uda_count = 0;
+bool pending_fn_nothrow = false;
+bool pending_fn_pure = false;
+bool pending_fn_nogc = false;
+
+/// Attaches any pending UDAs to `sym_name` and clears the pending buffer.
+void flush_pending_udas(const(char)* sym_name) {
+  for (int i = 0; i < pending_uda_count; i++) {
+    register_uda(sym_name, pending_udas[i]);
+  }
+  pending_uda_count = 0;
+}
+
+/// Returns true if `tok` is a built-in `@` function attribute rather than a UDA.
+bool is_builtin_at_attr(Token* tok) {
+  if (!tok) return false;
+  return (tok.len == 4 && strncmp(tok.str, "nogc", 4) == 0) ||
+         (tok.len == 4 && strncmp(tok.str, "safe", 4) == 0) ||
+         (tok.len == 7 && strncmp(tok.str, "trusted", 7) == 0) ||
+         (tok.len == 6 && strncmp(tok.str, "system", 6) == 0) ||
+         (tok.len == 8 && strncmp(tok.str, "property", 8) == 0);
+}
+
+/// Consumes leading `@("...")` or `@Ident` UDAs into `pending_udas`.
+void consume_leading_udas() {
+  while (is_token("@")) {
+    Token* nxt = token.next;
+    if (!nxt) break;
+    if (nxt.len == 1 && nxt.str[0] == '(') {
+      expect("@");
+      expect("(");
+      while (!consume(")")) {
+        if (token.kind == TokenKind.TK_str_literal || token.kind == TokenKind.TK_identifier) {
+          char* astr = cast(char*) calloc(1, token.len + 1);
+          memcpy(astr, token.str, token.len);
+          if (pending_uda_count < MAX_SYM_UDAS) pending_udas[pending_uda_count++] = astr;
+          token = token.next;
+        } else {
+          token = token.next;
+        }
+        consume(",");
+      }
+    } else if (nxt.kind == TokenKind.TK_identifier && !is_builtin_at_attr(nxt)) {
+      expect("@");
+      Token* id = consume_ident();
+      char* astr = cast(char*) calloc(1, id.len + 1);
+      memcpy(astr, id.str, id.len);
+      if (pending_uda_count < MAX_SYM_UDAS) pending_udas[pending_uda_count++] = astr;
+    } else {
+      break;
+    }
+  }
+}
+
 void parse_alias() {
   expect("alias");
   Token* alias_tok = consume_ident();
@@ -60,6 +115,23 @@ void parse_alias() {
   }
 
   expect("=");
+  if (token.kind == TokenKind.TK_identifier && !is_type_qualifier(token.str, token.len)) {
+    Token* saved_rhs = token;
+    Token* rhs_tok = consume_ident();
+    char* rhs_base = cast(char*) calloc(1, rhs_tok.len + 1);
+    memcpy(rhs_base, rhs_tok.str, rhs_tok.len);
+    char* rhs_name = rhs_base;
+    if (is_token("!")) {
+      rhs_name = resolve_template_instantiation(rhs_base);
+    }
+    TypeSeq* seq = find_type_seq(rhs_name);
+    if (seq && is_token(";")) {
+      register_type_seq(alias_name, &seq.items[0], seq.count);
+      expect(";");
+      return;
+    }
+    token = saved_rhs;
+  }
   Type target_type;
   parse_type(&target_type);
   expect(";");
@@ -161,23 +233,34 @@ void parse_type(Type* out_type) {
         name = base_name;
       }
 
-      TypeAlias* al = find_alias(name);
-      if (al) {
-        t.name = al.target_type.name;
-        t.ptr_depth = al.target_type.ptr_depth;
-        t.array_dims = al.target_type.array_dims;
-        t.is_slice = al.target_type.is_slice;
-        t.fn_type_id = al.target_type.fn_type_id;
-        t.qualifiers = al.target_type.qualifiers | outer_quals;
-        for (int i = t.array_dims - 1; i >= 0; i--) {
-          t.array_sizes[i] = al.target_type.array_sizes[i];
+      TypeSeq* seq = find_type_seq(name);
+      if (seq && consume("[")) {
+        int sidx = eval_const_expr(expr());
+        expect("]");
+        if (sidx < 0 || sidx >= seq.count) {
+          error_at(token.str, "type sequence index out of bounds");
         }
+        t = seq.items[sidx];
+        t.qualifiers |= outer_quals;
       } else {
-        t.name = name;
-        t.ptr_depth = 0;
-        t.array_dims = 0;
-        t.fn_type_id = 0;
-        t.qualifiers = outer_quals;
+        TypeAlias* al = find_alias(name);
+        if (al) {
+          t.name = al.target_type.name;
+          t.ptr_depth = al.target_type.ptr_depth;
+          t.array_dims = al.target_type.array_dims;
+          t.is_slice = al.target_type.is_slice;
+          t.fn_type_id = al.target_type.fn_type_id;
+          t.qualifiers = al.target_type.qualifiers | outer_quals;
+          for (int i = t.array_dims - 1; i >= 0; i--) {
+            t.array_sizes[i] = al.target_type.array_sizes[i];
+          }
+        } else {
+          t.name = name;
+          t.ptr_depth = 0;
+          t.array_dims = 0;
+          t.fn_type_id = 0;
+          t.qualifiers = outer_quals;
+        }
       }
     }
   }
@@ -368,9 +451,23 @@ int eval_const_expr(Node* node) {
     return eval_const_expr(node.lhs) % r;
   }
   if (node.kind == NodeKind.NK_eq) {
+    if (node.lhs.kind == NodeKind.NK_str_literal && node.rhs.kind == NodeKind.NK_str_literal) {
+      if (node.lhs.ident.len == node.rhs.ident.len &&
+          strncmp(node.lhs.ident.str, node.rhs.ident.str, node.lhs.ident.len) == 0) {
+        return 1;
+      }
+      return 0;
+    }
     return eval_const_expr(node.lhs) == eval_const_expr(node.rhs);
   }
   if (node.kind == NodeKind.NK_ne) {
+    if (node.lhs.kind == NodeKind.NK_str_literal && node.rhs.kind == NodeKind.NK_str_literal) {
+      if (node.lhs.ident.len == node.rhs.ident.len &&
+          strncmp(node.lhs.ident.str, node.rhs.ident.str, node.lhs.ident.len) == 0) {
+        return 0;
+      }
+      return 1;
+    }
     return eval_const_expr(node.lhs) != eval_const_expr(node.rhs);
   }
   if (node.kind == NodeKind.NK_lt_op) {
@@ -656,11 +753,18 @@ Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) 
   return head;
 }
 
-/// Collects field and member-function names of `struct_name` into `out_names` and returns the count.
+/// Collects field/method names of a struct or member names of a named enum.
 int collect_struct_member_names(const(char)* struct_name, const(char)** out_names, int max_names) {
   int count = 0;
   StructType* st = find_struct(struct_name);
-  if (!st) return 0;
+  if (!st) {
+    EnumInfo* ei = find_enum(struct_name);
+    if (!ei) return 0;
+    for (int i = 0; i < ei.member_count && count < max_names; i++) {
+      out_names[count++] = ei.member_names[i];
+    }
+    return count;
+  }
   for (int i = 0; i < st.members_count && count < max_names; i++) {
     out_names[count++] = st.members[i].name;
   }
@@ -679,6 +783,29 @@ int collect_struct_member_names(const(char)* struct_name, const(char)** out_name
       if (!dup) out_names[count++] = mname;
     }
   }
+  return count;
+}
+
+/// Finds a registered `FunctionSymbol` by unmangled or mangled name.
+FunctionSymbol* find_fn_symbol_by_name(const(char)* name) {
+  if (!name) return null;
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, name) == 0 ||
+        strcmp(registered_functions[i].name, name) == 0) {
+      return &registered_functions[i];
+    }
+  }
+  return null;
+}
+
+/// Collects function attribute strings (`"pure"`, `"nothrow"`, `"@nogc"`) for `fn_name`.
+int collect_fn_attr_names(const(char)* fn_name, const(char)** out_names, int max_names) {
+  FunctionSymbol* fs = find_fn_symbol_by_name(fn_name);
+  if (!fs) return 0;
+  int count = 0;
+  if (fs.is_pure && count < max_names) out_names[count++] = "pure";
+  if (fs.is_nothrow && count < max_names) out_names[count++] = "nothrow";
+  if (fs.is_nogc && count < max_names) out_names[count++] = "@nogc";
   return count;
 }
 
@@ -834,13 +961,23 @@ Node* parse_static_foreach(bool is_top_level) {
 
   expect(";");
 
-  // Mode 1: static foreach (m; __traits(allMembers/derivedMembers, T))
+  // Mode 1: static foreach ([i,] m; __traits(allMembers/derivedMembers/getAttributes/getFunctionAttributes, Sym))
   if (consume("__traits")) {
     expect("(");
     Token* kind = expect_ident();
     expect(",");
-    Type target_t;
-    parse_type(&target_t);
+    const(char)* target_name = null;
+    if ((kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) ||
+        (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0)) {
+      Token* sym_tok = expect_ident();
+      char* sname = cast(char*) calloc(1, sym_tok.len + 1);
+      memcpy(sname, sym_tok.str, sym_tok.len);
+      target_name = sname;
+    } else {
+      Type target_t;
+      parse_type(&target_t);
+      target_name = target_t.name;
+    }
     expect(")");
     expect(")");
     Token* body_start = null;
@@ -858,7 +995,14 @@ Node* parse_static_foreach(bool is_top_level) {
     int mcount = 0;
     if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
         (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
-      mcount = collect_struct_member_names(target_t.name, &mnames[0], 64);
+      mcount = collect_struct_member_names(target_name, &mnames[0], 64);
+    } else if (kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) {
+      UDAEntry* u = find_uda(target_name);
+      if (u) {
+        for (int ui = 0; ui < u.count; ui++) mnames[mcount++] = u.attrs[ui];
+      }
+    } else if (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0) {
+      mcount = collect_fn_attr_names(target_name, &mnames[0], 64);
     }
     Token* saved_token = token;
     for (int k = 0; k < mcount; k++) {
@@ -870,6 +1014,39 @@ Node* parse_static_foreach(bool is_top_level) {
       run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
     }
     return block;
+  }
+
+  // Mode 2b: static foreach ([i,] T; AliasSeq!(...) / TypeSeq)
+  if (token.kind == TokenKind.TK_identifier) {
+    Token* seq_cp = token;
+    Token* seq_tok = consume_ident();
+    char* seq_base = cast(char*) calloc(1, seq_tok.len + 1);
+    memcpy(seq_base, seq_tok.str, seq_tok.len);
+    char* seq_name = seq_base;
+    if (is_token("!")) {
+      seq_name = resolve_template_instantiation(seq_base);
+    }
+    TypeSeq* seq = find_type_seq(seq_name);
+    if (seq && consume(")")) {
+      Token* body_start = null;
+      Token* body_end = null;
+      capture_static_foreach_body(&body_start, &body_end);
+      Node* block = null;
+      NodeList* stmts = null;
+      if (!is_top_level) {
+        block = cast(Node*) calloc(1, Node.sizeof);
+        block.kind = NodeKind.NK_block;
+        stmts = &block.statements;
+      }
+      Token* saved_token = token;
+      for (int k = 0; k < seq.count; k++) {
+        Token* t_toks = type_to_tokens(&seq.items[k]);
+        Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, t_toks);
+        run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+      }
+      return block;
+    }
+    token = seq_cp;
   }
 
   // Mode 2: static foreach ([i,] f; obj.tupleof)
@@ -999,6 +1176,11 @@ Node* parse_type_expr() {
         return new_node_num(st ? st.members_count : 0);
       }
       error_at(prop.str, "unsupported tupleof property");
+    }
+    if (token.kind == TokenKind.TK_identifier && token.len == 6 && strncmp(token.str, "length", 6) == 0) {
+      token = token.next;
+      TypeSeq* seq = find_type_seq(t.name);
+      return new_node_num(seq ? seq.count : 0);
     }
     error_at(token.str, "unknown type property");
   }
@@ -1375,6 +1557,51 @@ Node* parse_traits_expr() {
   expect(",");
   int res = 0;
 
+  if (kind.len == 10 && strncmp(kind.str, "getLinkage", 10) == 0) {
+    Token* sym_tok = expect_ident();
+    expect(")");
+    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
+    memcpy(sname, sym_tok.str, sym_tok.len);
+    FunctionSymbol* fs = find_fn_symbol_by_name(sname);
+    const(char)* link_str = "D";
+    if (fs && fs.is_extern_c) link_str = "C";
+    Node* snode = new_node(NodeKind.NK_str_literal);
+    snode.ident = make_synth_token(TokenKind.TK_str_literal, link_str);
+    return snode;
+  }
+
+  if (kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) {
+    Token* sym_tok = expect_ident();
+    expect(")");
+    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
+    memcpy(sname, sym_tok.str, sym_tok.len);
+    if (consume(".")) {
+      Token* prop = expect_ident();
+      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
+        UDAEntry* u = find_uda(sname);
+        return new_node_num(u ? u.count : 0);
+      }
+      error_at(prop.str, "unsupported getAttributes property");
+    }
+    return new_node_num(0);
+  }
+
+  if (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0) {
+    Token* sym_tok = expect_ident();
+    expect(")");
+    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
+    memcpy(sname, sym_tok.str, sym_tok.len);
+    if (consume(".")) {
+      Token* prop = expect_ident();
+      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
+        const(char)*[8] attrs;
+        return new_node_num(collect_fn_attr_names(sname, &attrs[0], 8));
+      }
+      error_at(prop.str, "unsupported getFunctionAttributes property");
+    }
+    return new_node_num(0);
+  }
+
   if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
       (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
     Type mt;
@@ -1684,9 +1911,35 @@ Node* parse_is_expr() {
         }
       }
     } else if (consume("delegate")) {
-      if (is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
+      if (is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) {
+        res = 1;
+        if (bind_id) {
+          FnType* dft = get_fn_type(lhs.fn_type_id);
+          if (dft) {
+            FnType fn_copy = *dft;
+            fn_copy.is_delegate = false;
+            int fn_id = register_fn_type(&fn_copy);
+            Type fn_t;
+            init_plain_type(&fn_t, "__fnptr");
+            fn_t.fn_type_id = fn_id;
+            bind_is_pattern_alias(bind_id, &fn_t);
+            bound_special = true;
+          }
+        }
+      }
     } else if (consume("function")) {
-      if (lhs.fn_type_id > 0 && !is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
+      if (lhs.fn_type_id > 0 && !is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) {
+        res = 1;
+        if (bind_id) {
+          FnType* ft = get_fn_type(lhs.fn_type_id);
+          if (ft) {
+            char* bname = cast(char*) calloc(1, bind_id.len + 1);
+            memcpy(bname, bind_id.str, bind_id.len);
+            register_type_seq(bname, &ft.param_types[0], ft.num_params);
+            bound_special = true;
+          }
+        }
+      }
     } else if (has_top_level_comma(token)) {
       res = eval_is_pattern_match(&lhs);
     } else if (is_token("const") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
@@ -3082,6 +3335,7 @@ void parse_struct_or_union(bool is_union) {
   if (!name_tok) error_at(token.str, is_union ? "union name expected" : "struct name expected");
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
+  flush_pending_udas(name);
 
   if (is_token("(")) {
     assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
@@ -3347,6 +3601,7 @@ void parse_template_params(TemplateSymbol* tmpl) {
   expect("(");
   tmpl.param_count = 0;
   tmpl.param_name = null;
+  tmpl.is_variadic_param = false;
   while (!consume(")")) {
     assert(tmpl.param_count < MAX_TEMPLATE_PARAMS, "too many template parameters");
     bool is_val = false;
@@ -3364,6 +3619,9 @@ void parse_template_params(TemplateSymbol* tmpl) {
     tmpl.param_is_value[tmpl.param_count] = is_val;
     if (tmpl.param_count == 0) tmpl.param_name = pname;
     tmpl.param_count++;
+    if (consume("...")) {
+      tmpl.is_variadic_param = true;
+    }
     consume(",");
   }
 }
@@ -3424,6 +3682,7 @@ void parse_template() {
   TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
+  flush_pending_udas(name);
   tmpl.name = name;
   parse_template_params(tmpl);
   parse_template_constraint(tmpl);
@@ -3532,7 +3791,8 @@ bool is_type_property_expression(Token* tok) {
     if (t && (t.len == 6 && strncmp(t.str, "sizeof", 6) == 0 ||
               t.len == 4 && strncmp(t.str, "init", 4) == 0 ||
               t.len == 7 && strncmp(t.str, "alignof", 7) == 0 ||
-              t.len == 7 && strncmp(t.str, "tupleof", 7) == 0)) {
+              t.len == 7 && strncmp(t.str, "tupleof", 7) == 0 ||
+              t.len == 6 && strncmp(t.str, "length", 6) == 0)) {
       return true;
     }
   }
@@ -3757,7 +4017,8 @@ Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, 
     Token* p = cast(Token*) calloc(1, Token.sizeof);
     bool is_traits_kind = prev_prev != null && prev_prev.len == 8 && strncmp(prev_prev.str, "__traits", 8) == 0 &&
                           prev != null && prev.len == 1 && prev.str[0] == '(';
-    if (!is_traits_kind && mangled_name && curr.kind == TokenKind.TK_identifier &&
+    bool is_self_inst = curr.next != null && curr.next.len == 1 && curr.next.str[0] == '!';
+    if (!is_traits_kind && !is_self_inst && mangled_name && curr.kind == TokenKind.TK_identifier &&
         curr.len == strlen(tmpl.name) && strncmp(curr.str, tmpl.name, curr.len) == 0) {
       p.kind = TokenKind.TK_identifier;
       p.str = mangled_name;
@@ -3848,7 +4109,7 @@ TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* arg
   for (int i = 0; i < registered_templates_count; i++) {
     TemplateSymbol* cand = &registered_templates[i];
     if (strcmp(cand.name, base_name) != 0) continue;
-    if (cand.param_count != arg_count) continue;
+    if (!cand.is_variadic_param && cand.param_count != arg_count) continue;
     if (eval_template_constraint(cand, args, arg_count)) return cand;
   }
   return null;
@@ -3856,6 +4117,7 @@ TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* arg
 
 void parse_template_body_decl() {
   if (consume(";")) return;
+  consume_leading_udas();
   if (is_token("struct")) { parse_struct(); return; }
   if (is_token("union")) { parse_union(); return; }
   if (is_token("enum")) { parse_enum(); return; }
@@ -3904,6 +4166,16 @@ char* resolve_template_instantiation(const(char)* base_name) {
   if (!tmpl) error("no matching template overload for instantiation");
 
   char* name = mangle_template_name_args(tmpl.name, &args[0], arg_count);
+  if (find_type_seq(name) != null) return name;
+  if (tmpl.is_variadic_param) {
+    Type[MAX_SEQ_ITEMS] seq_items;
+    int sc = arg_count < MAX_SEQ_ITEMS ? arg_count : MAX_SEQ_ITEMS;
+    for (int k = 0; k < sc; k++) {
+      seq_items[k] = args[k].type_val;
+    }
+    register_type_seq(name, &seq_items[0], sc);
+    return name;
+  }
   if (find_alias(name) != null) return name;
   if (is_type_name(name, cast(int) strlen(name))) return name;
   if (find_function(name) != null) return name;
@@ -4082,6 +4354,7 @@ void parse_enum() {
   
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
+  flush_pending_udas(name);
   bool has_base = false;
   Type base_t;
   if (consume(":")) {
@@ -4104,6 +4377,7 @@ void parse_enum() {
     char* mem_name = cast(char*) calloc(1, mem_tok.len + 1);
     memcpy(mem_name, mem_tok.str, mem_tok.len);
     add_constant(mem_name, next_val);
+    add_enum_member(name, mem_name, next_val);
     next_val++;
     consume(",");
   }
@@ -4196,8 +4470,32 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   node.mangled_name = mangled;
   
   register_function(mangled, original_name, is_extern_c, (struct_name != null), node.is_variadic, i, ret_type, &node.params_types[0]);
+  flush_pending_udas(original_name);
 
-  while (consume_attr() || consume_type_qualifier()) {}
+  bool fn_nothrow = pending_fn_nothrow;
+  bool fn_pure = pending_fn_pure;
+  bool fn_nogc = pending_fn_nogc;
+  pending_fn_nothrow = false;
+  pending_fn_pure = false;
+  pending_fn_nogc = false;
+  while (true) {
+    if (consume("nothrow")) { fn_nothrow = true; }
+    else if (consume("pure")) { fn_pure = true; }
+    else if (is_token("@") && token.next && token.next.len == 4 && strncmp(token.next.str, "nogc", 4) == 0) {
+      expect("@");
+      consume_ident();
+      fn_nogc = true;
+    } else if (consume_attr() || consume_type_qualifier()) {
+    } else {
+      break;
+    }
+  }
+  FunctionSymbol* fs_reg = find_fn_symbol_by_name(mangled);
+  if (fs_reg) {
+    fs_reg.is_nothrow = fn_nothrow;
+    fs_reg.is_pure = fn_pure;
+    fs_reg.is_nogc = fn_nogc;
+  }
 
   if (consume(";")) {
     node.is_decl_only = true;
@@ -4316,6 +4614,7 @@ void parse_shorthand_fn_template() {
   TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
+  flush_pending_udas(name);
   tmpl.name = name;
 
   parse_template_params(tmpl);
@@ -4360,7 +4659,22 @@ void parse_top_level() {
   if (consume(";")) {
     return;
   }
-  while (consume_attr()) {}
+  pending_fn_nothrow = false;
+  pending_fn_pure = false;
+  pending_fn_nogc = false;
+  while (true) {
+    consume_leading_udas();
+    if (consume("nothrow")) { pending_fn_nothrow = true; }
+    else if (consume("pure")) { pending_fn_pure = true; }
+    else if (is_token("@") && token.next && token.next.len == 4 && strncmp(token.next.str, "nogc", 4) == 0) {
+      expect("@");
+      consume_ident();
+      pending_fn_nogc = true;
+    } else if (consume_attr()) {
+    } else {
+      break;
+    }
+  }
   if (consume("unittest")) {
     stmt();
     return;
@@ -4444,6 +4758,14 @@ void parse_top_level() {
       is_extern_c = true;
     } else if (consume("__gshared")) {
       // Ignore __gshared keyword
+    } else if (consume("nothrow")) {
+      pending_fn_nothrow = true;
+    } else if (consume("pure")) {
+      pending_fn_pure = true;
+    } else if (is_token("@") && token.next && token.next.len == 4 && strncmp(token.next.str, "nogc", 4) == 0) {
+      expect("@");
+      consume_ident();
+      pending_fn_nogc = true;
     } else if (consume_attr()) {
       // Ignore function/declaration attributes
     } else {
