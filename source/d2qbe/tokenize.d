@@ -41,7 +41,13 @@ extern (C) void error(const char* msg) {
 char* user_input;
 
 void print_error_line(const char* loc) {
+  if (!user_input || !loc) return;
+  int input_len = cast(int) strlen(user_input);
   int pos = cast(int)(loc - user_input);
+  if (pos < 0 || pos > input_len) {
+    fprintf(get_stderr(), "Error near '%s': ", loc);
+    return;
+  }
   fprintf(get_stderr(), "Error at offset: %d\n", pos);
   fprintf(get_stderr(), "%s\n", user_input);
   fprintf(get_stderr(), "%*s", pos, cast(const char*) " ");
@@ -188,7 +194,7 @@ unittest {
 bool is_keyword(const char* p) {
   int len = identifier_length(p);
   if (len == 0) return false;
-  const(char)* kw = "scope foreach foreach_reverse return if else while do goto for ref struct union function enum cast sizeof is const immutable inout shared private public package export nothrow pure extern unittest continue break true false assert switch case default template alias static init alignof version debug auto this null module import __gshared";
+  const(char)* kw = "scope foreach foreach_reverse return if else while do goto for ref struct union function enum cast sizeof is __traits const immutable inout shared private public package export nothrow pure extern unittest continue break true false assert switch case default template alias static init alignof version debug auto this null module import __gshared";
   int i = 0;
   while (kw[i] != 0) {
     int start = i;

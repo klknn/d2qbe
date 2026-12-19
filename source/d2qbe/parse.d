@@ -784,6 +784,138 @@ bool is_numeric_scalar_type(Type* t) {
          strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
 }
 
+/// Returns true if `t` is a D integral type (matching `__traits(isIntegral, T)`).
+bool is_d_integral_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
+  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0 ||
+         strcmp(t.name, "char") == 0 || strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 ||
+         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 ||
+         strcmp(t.name, "dchar") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0 ||
+         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0;
+}
+
+/// Returns true if `t` is a D floating-point type (matching `__traits(isFloating, T)`).
+bool is_d_floating_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
+  return strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
+}
+
+/// Returns true if `t` is a D unsigned integral/character type (matching `__traits(isUnsigned, T)`).
+bool is_d_unsigned_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
+  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "ushort") == 0 ||
+         strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 || strcmp(t.name, "size_t") == 0 ||
+         strcmp(t.name, "char") == 0 || strcmp(t.name, "wchar") == 0 || strcmp(t.name, "dchar") == 0;
+}
+
+/// Returns true if `struct_name` has a field or member function named `mem_tok`.
+bool struct_has_member_name(const(char)* struct_name, const(char)* mem_str, int mem_len) {
+  StructType* st = find_struct(struct_name);
+  if (!st) return false;
+  Token mt;
+  mt.str = cast(char*) mem_str;
+  mt.len = mem_len;
+  if (find_member(st, &mt) != null) return true;
+  char[256] buf;
+  snprintf(&buf[0], 256, "_D_struct_%s_%.*s", struct_name, mem_len, mem_str);
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, &buf[0]) == 0) return true;
+  }
+  return false;
+}
+
+/// Parses and evaluates a compile-time `__traits(kind, args...)` expression.
+Node* parse_traits_expr() {
+  expect("(");
+  Token* kind = expect_ident();
+  expect(",");
+  int res = 0;
+
+  if (kind.len == 9 && strncmp(kind.str, "hasMember", 9) == 0) {
+    Type st_t;
+    parse_type(&st_t);
+    expect(",");
+    if (token.kind == TokenKind.TK_str_literal) {
+      if (st_t.ptr_depth == 0 && !st_t.is_slice && st_t.array_dims == 0 &&
+          struct_has_member_name(st_t.name, token.str, token.len)) {
+        res = 1;
+      }
+      token = token.next;
+    } else {
+      error_at(token.str, "string literal expected in __traits(hasMember, ...)");
+    }
+    expect(")");
+    return new_node_num(res);
+  }
+
+  if (kind.len == 6 && strncmp(kind.str, "isSame", 6) == 0) {
+    Type a;
+    parse_type(&a);
+    expect(",");
+    Type b;
+    parse_type(&b);
+    if (types_equal(&a, &b)) res = 1;
+    expect(")");
+    return new_node_num(res);
+  }
+
+  Type t;
+  parse_type(&t);
+  expect(")");
+
+  if (kind.len == 10 && strncmp(kind.str, "isIntegral", 10) == 0) {
+    if (is_d_integral_type(&t)) res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isFloating", 10) == 0) {
+    if (is_d_floating_type(&t)) res = 1;
+  } else if (kind.len == 12 && strncmp(kind.str, "isArithmetic", 12) == 0) {
+    if (is_d_integral_type(&t) || is_d_floating_type(&t)) res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isUnsigned", 10) == 0) {
+    if (is_d_unsigned_type(&t)) res = 1;
+  } else if (kind.len == 8 && strncmp(kind.str, "isScalar", 8) == 0) {
+    if (is_d_integral_type(&t) || is_d_floating_type(&t) || t.ptr_depth > 0 || t.fn_type_id > 0) res = 1;
+  } else if (kind.len == 13 && strncmp(kind.str, "isStaticArray", 13) == 0) {
+    if (!t.is_slice && t.array_dims > 0) res = 1;
+  } else if (kind.len == 5 && strncmp(kind.str, "isPOD", 5) == 0) {
+    res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isZeroInit", 10) == 0) {
+    if (!is_d_floating_type(&t) && strcmp(t.name, "char") != 0 &&
+        strcmp(t.name, "wchar") != 0 && strcmp(t.name, "dchar") != 0) res = 1;
+  } else {
+    error_at(kind.str, "unsupported __traits query");
+  }
+  return new_node_num(res);
+}
+
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "struct TrPt { int x; int get() { return x; } }";
+  token = tokenize(user_input); program();
+
+  user_input = cast(char*) "__traits(isIntegral, int);"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isIntegral, double);"; token = tokenize(user_input);
+  assert(stmt().val == 0);
+  user_input = cast(char*) "__traits(isFloating, double);"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isUnsigned, uint);"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isUnsigned, int);"; token = tokenize(user_input);
+  assert(stmt().val == 0);
+  user_input = cast(char*) "__traits(isStaticArray, int[4]);"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isStaticArray, int[]);"; token = tokenize(user_input);
+  assert(stmt().val == 0);
+  user_input = cast(char*) "__traits(hasMember, TrPt, \"x\");"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(hasMember, TrPt, \"get\");"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(hasMember, TrPt, \"nope\");"; token = tokenize(user_input);
+  assert(stmt().val == 0);
+  user_input = cast(char*) "__traits(isSame, int*, int*);"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  reset_ast_state();
+}
+
 /// Parses and evaluates a compile-time `is(...)` type expression (`is(T)`, `is(T == U)`, `is(T : U)`, `is(T == struct/union/function)`).
 Node* parse_is_expr() {
   expect("(");
@@ -812,6 +944,19 @@ Node* parse_is_expr() {
       Type rhs;
       parse_type(&rhs);
       if (types_equal(&lhs, &rhs)) res = 1;
+    } else if (token.kind == TokenKind.TK_identifier && token.next) {
+      // Pattern matching: is(T == U*, U), is(T == U[], U), is(T == U[N], U, size_t N)
+      Token* after = token.next;
+      if (after.len == 1 && after.str[0] == '*') {
+        if (lhs.ptr_depth > 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
+      } else if (after.len == 1 && after.str[0] == '[') {
+        if (after.next && after.next.len == 1 && after.next.str[0] == ']') {
+          if (lhs.is_slice) res = 1;
+        } else {
+          if (!lhs.is_slice && lhs.array_dims > 0) res = 1;
+        }
+      }
+      while (token && !at_eof() && !is_token(")")) token = token.next;
     } else {
       while (token && !at_eof() && !is_token(")")) token = token.next;
     }
@@ -961,6 +1106,8 @@ Node* primary() {
     node.ident = this_tok;
   } else if (consume("is")) {
     node = parse_is_expr();
+  } else if (consume("__traits")) {
+    node = parse_traits_expr();
   } else if (consume("cast")) {
     expect("(");
     Type cast_type;
@@ -2568,6 +2715,7 @@ Token* type_to_tokens(Type* t) {
     sz.kind = TokenKind.TK_num;
     sz.str = size_str;
     sz.len = cast(int) strlen(size_str);
+    sz.val = t.array_sizes[i];
     curr.next = sz;
     curr = sz;
     
@@ -2576,6 +2724,13 @@ Token* type_to_tokens(Type* t) {
     cb.str = cast(char*) "]";
     cb.len = 1;
     curr.next = cb;
+    curr = cb;
+  }
+  if (t.is_slice) {
+    Token* ob = make_synth_token(TokenKind.TK_reserved, "[");
+    Token* cb = make_synth_token(TokenKind.TK_reserved, "]");
+    curr.next = ob;
+    ob.next = cb;
     curr = cb;
   }
   return head;
@@ -2630,6 +2785,7 @@ Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, 
   int mangled_len = mangled_name ? cast(int) strlen(mangled_name) : 0;
   Token* new_head = null;
   Token* prev = null;
+  Token* prev_prev = null;
 
   for (Token* curr = start; curr && curr != end; curr = curr.next) {
     int matched = -1;
@@ -2652,9 +2808,17 @@ Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, 
         nt.val = args[matched].int_val;
         if (!new_head) new_head = nt;
         if (prev) prev.next = nt;
+        prev_prev = prev;
         prev = nt;
       } else {
         Token* arg_tokens = type_to_tokens(&args[matched].type_val);
+        bool wrap_parens = prev != null && prev.len == 1 && prev.str[0] == '!' && arg_tokens && arg_tokens.next != null;
+        if (wrap_parens) {
+          Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
+          prev.next = lp;
+          prev_prev = prev;
+          prev = lp;
+        }
         for (Token* ac = arg_tokens; ac; ac = ac.next) {
           Token* at = cast(Token*) calloc(1, Token.sizeof);
           at.kind = ac.kind;
@@ -2663,13 +2827,22 @@ Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, 
           at.val = ac.val;
           if (!new_head) new_head = at;
           if (prev) prev.next = at;
+          prev_prev = prev;
           prev = at;
+        }
+        if (wrap_parens) {
+          Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
+          prev.next = rp;
+          prev_prev = prev;
+          prev = rp;
         }
       }
       continue;
     }
     Token* p = cast(Token*) calloc(1, Token.sizeof);
-    if (mangled_name && curr.kind == TokenKind.TK_identifier &&
+    bool is_traits_kind = prev_prev != null && prev_prev.len == 8 && strncmp(prev_prev.str, "__traits", 8) == 0 &&
+                          prev != null && prev.len == 1 && prev.str[0] == '(';
+    if (!is_traits_kind && mangled_name && curr.kind == TokenKind.TK_identifier &&
         curr.len == strlen(tmpl.name) && strncmp(curr.str, tmpl.name, curr.len) == 0) {
       p.kind = TokenKind.TK_identifier;
       p.str = mangled_name;
@@ -2683,6 +2856,7 @@ Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, 
     }
     if (!new_head) new_head = p;
     if (prev) prev.next = p;
+    prev_prev = prev;
     prev = p;
   }
   return new_head;
