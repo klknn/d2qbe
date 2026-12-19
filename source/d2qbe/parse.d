@@ -759,6 +759,102 @@ Node* parse_type_expr() {
   return node;
 }
 
+/// Returns true if two `Type` descriptors represent the exact same type.
+bool types_equal(Type* a, Type* b) {
+  if (!a || !b || !a.name || !b.name) return false;
+  if (strcmp(a.name, b.name) != 0) return false;
+  if (a.ptr_depth != b.ptr_depth) return false;
+  if (a.is_slice != b.is_slice) return false;
+  if (a.array_dims != b.array_dims) return false;
+  if (a.fn_type_id != b.fn_type_id) return false;
+  for (int i = 0; i < a.array_dims; i++) {
+    if (a.array_sizes[i] != b.array_sizes[i]) return false;
+  }
+  return true;
+}
+
+/// Returns true if `t` is a built-in scalar numeric type (for `is(T : U)` checks).
+bool is_numeric_scalar_type(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
+  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0 ||
+         strcmp(t.name, "char") == 0 || strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 ||
+         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 ||
+         strcmp(t.name, "dchar") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0 ||
+         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0 ||
+         strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
+}
+
+/// Parses and evaluates a compile-time `is(...)` type expression (`is(T)`, `is(T == U)`, `is(T : U)`, `is(T == struct/union/function)`).
+Node* parse_is_expr() {
+  expect("(");
+  if (!is_type_start(token) && !is_type_qualifier(token.str, token.len)) {
+    token = skip_balanced_tokens(token, '(', ')');
+    while (token && !at_eof() && !consume(")")) token = token.next;
+    return new_node_num(0);
+  }
+  Type lhs;
+  parse_type(&lhs);
+  if (consume(")")) return new_node_num(1);
+
+  int res = 0;
+  if (consume("==")) {
+    if (consume("struct")) {
+      StructType* st = null;
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) st = find_struct(lhs.name);
+      if (st && !st.is_union) res = 1;
+    } else if (consume("union")) {
+      StructType* st = null;
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) st = find_struct(lhs.name);
+      if (st && st.is_union) res = 1;
+    } else if (consume("function")) {
+      if (lhs.fn_type_id > 0) res = 1;
+    } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+      Type rhs;
+      parse_type(&rhs);
+      if (types_equal(&lhs, &rhs)) res = 1;
+    } else {
+      while (token && !at_eof() && !is_token(")")) token = token.next;
+    }
+  } else if (consume(":")) {
+    if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+      Type rhs;
+      parse_type(&rhs);
+      if (types_equal(&lhs, &rhs) || (is_numeric_scalar_type(&lhs) && is_numeric_scalar_type(&rhs))) {
+        res = 1;
+      }
+    } else {
+      while (token && !at_eof() && !is_token(")")) token = token.next;
+    }
+  } else {
+    while (token && !at_eof() && !is_token(")")) token = token.next;
+  }
+  expect(")");
+  return new_node_num(res);
+}
+
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "is(int);"; token = tokenize(user_input);
+  Node* n1 = stmt(); assert(n1.kind == NodeKind.NK_num && n1.val == 1);
+  user_input = cast(char*) "is(NoSuchType);"; token = tokenize(user_input);
+  Node* n2 = stmt(); assert(n2.kind == NodeKind.NK_num && n2.val == 0);
+  user_input = cast(char*) "is(int == int);"; token = tokenize(user_input);
+  Node* n3 = stmt(); assert(n3.kind == NodeKind.NK_num && n3.val == 1);
+  user_input = cast(char*) "is(int == double);"; token = tokenize(user_input);
+  Node* n4 = stmt(); assert(n4.kind == NodeKind.NK_num && n4.val == 0);
+  user_input = cast(char*) "is(int* == int*);"; token = tokenize(user_input);
+  Node* n5 = stmt(); assert(n5.kind == NodeKind.NK_num && n5.val == 1);
+  user_input = cast(char*) "struct IsSt { int x; } union IsUn { int a; float b; }";
+  token = tokenize(user_input); program();
+  user_input = cast(char*) "is(IsSt == struct);"; token = tokenize(user_input);
+  Node* n6 = stmt(); assert(n6.kind == NodeKind.NK_num && n6.val == 1);
+  user_input = cast(char*) "is(IsUn == union);"; token = tokenize(user_input);
+  Node* n7 = stmt(); assert(n7.kind == NodeKind.NK_num && n7.val == 1);
+  user_input = cast(char*) "is(int == struct);"; token = tokenize(user_input);
+  Node* n8 = stmt(); assert(n8.kind == NodeKind.NK_num && n8.val == 0);
+  reset_ast_state();
+}
+
 /// Parses an identifier-led primary expression (constant, template call, function call, or variable).
 Node* parse_ident_primary(Token* tok) {
   int const_val;
@@ -773,6 +869,7 @@ Node* parse_ident_primary(Token* tok) {
     final_tok.kind = TokenKind.TK_identifier;
     final_tok.str = tmpl_mangled;
     final_tok.len = cast(int) strlen(tmpl_mangled);
+    if (lookup_constant(final_tok, &const_val)) return new_node_num(const_val);
   }
   Node* node = new_node(NodeKind.NK_lvar);
   if (consume("(")) {
@@ -862,6 +959,8 @@ Node* primary() {
     consume("this");
     node = new_node(NodeKind.NK_lvar);
     node.ident = this_tok;
+  } else if (consume("is")) {
+    node = parse_is_expr();
   } else if (consume("cast")) {
     expect("(");
     Type cast_type;
@@ -1945,6 +2044,33 @@ unittest {
  * Parses a struct declaration and registers its type and layout.
  * EBNF: struct_decl = "struct" ident "{" (Type ident ";")* "}"
  */
+/// Clones a token range `[start, end)` into a fresh linked list, returning head and setting `*out_tail`.
+Token* clone_token_range(Token* start, Token* end, Token** out_tail) {
+  Token* head = null;
+  Token* prev = null;
+  for (Token* c = start; c && c != end; c = c.next) {
+    Token* t = cast(Token*) calloc(1, Token.sizeof);
+    t.kind = c.kind;
+    t.str = c.str;
+    t.len = c.len;
+    t.val = c.val;
+    if (!head) head = t;
+    if (prev) prev.next = t;
+    prev = t;
+  }
+  *out_tail = prev;
+  return head;
+}
+
+/// Allocates a single synthetic token with the given kind and text.
+Token* make_synth_token(TokenKind kind, const(char)* text) {
+  Token* t = cast(Token*) calloc(1, Token.sizeof);
+  t.kind = kind;
+  t.str = cast(char*) text;
+  t.len = cast(int) strlen(text);
+  return t;
+}
+
 void parse_struct_or_union(bool is_union) {
   if (is_union) {
     expect("union");
@@ -1955,7 +2081,39 @@ void parse_struct_or_union(bool is_union) {
   if (!name_tok) error_at(token.str, is_union ? "union name expected" : "struct name expected");
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
-  
+
+  if (is_token("(")) {
+    assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
+    TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
+    tmpl.name = name;
+    parse_template_params(tmpl);
+    parse_template_constraint(tmpl);
+    Token* bstart = null;
+    Token* bend = null;
+    capture_brace_body(&bstart, &bend);
+
+    const(char)* kw = "struct";
+    if (is_union) kw = "union";
+    Token* kw_tok = make_synth_token(TokenKind.TK_reserved, kw);
+    Token* nm_tok = make_synth_token(TokenKind.TK_identifier, name);
+    Token* lb_tok = make_synth_token(TokenKind.TK_reserved, "{");
+    Token* rb_tok = make_synth_token(TokenKind.TK_reserved, "}");
+    Token* body_tail = null;
+    Token* body_head = clone_token_range(bstart, bend, &body_tail);
+    kw_tok.next = nm_tok;
+    nm_tok.next = lb_tok;
+    if (body_head) {
+      lb_tok.next = body_head;
+      body_tail.next = rb_tok;
+    } else {
+      lb_tok.next = rb_tok;
+    }
+    tmpl.body_start = kw_tok;
+    tmpl.body_end = null;
+    registered_templates_count++;
+    return;
+  }
+
   register_type(name);
   
   StructType st;
@@ -2183,20 +2341,58 @@ unittest {
 /**
  * Parses a template block declaration.
  */
-void parse_template() {
-  expect("template");
-  Token* name_tok = consume_ident();
-  if (!name_tok) {
-    error_at(token.str, "template name expected");
-  }
+/// Parses a parenthesized template parameter list `(T, int N, ...)` into `tmpl`.
+void parse_template_params(TemplateSymbol* tmpl) {
   expect("(");
-  Token* param_tok = consume_ident();
-  if (!param_tok) {
-    error_at(token.str, "template parameter name expected");
+  tmpl.param_count = 0;
+  tmpl.param_name = null;
+  while (!consume(")")) {
+    assert(tmpl.param_count < MAX_TEMPLATE_PARAMS, "too many template parameters");
+    bool is_val = false;
+    if ((is_type_name(token.str, token.len) || is_type_qualifier(token.str, token.len)) &&
+        token.next && token.next.kind == TokenKind.TK_identifier) {
+      Type dummy_t;
+      parse_type(&dummy_t);
+      is_val = true;
+    }
+    Token* param_tok = consume_ident();
+    if (!param_tok) error_at(token.str, "template parameter name expected");
+    char* pname = cast(char*) calloc(1, param_tok.len + 1);
+    memcpy(pname, param_tok.str, param_tok.len);
+    tmpl.param_names[tmpl.param_count] = pname;
+    tmpl.param_is_value[tmpl.param_count] = is_val;
+    if (tmpl.param_count == 0) tmpl.param_name = pname;
+    tmpl.param_count++;
+    consume(",");
   }
-  expect(")");
+}
+
+/// Parses an optional template `if (...)` constraint clause into `tmpl`.
+void parse_template_constraint(TemplateSymbol* tmpl) {
+  tmpl.constraint_start = null;
+  tmpl.constraint_end = null;
+  if (!consume("if")) return;
+  expect("(");
+  tmpl.constraint_start = token;
+  int nest = 1;
+  while (token && token.kind != TokenKind.TK_eof) {
+    if (token.len == 1 && token.str[0] == '(') nest++;
+    else if (token.len == 1 && token.str[0] == ')') {
+      nest--;
+      if (nest == 0) {
+        tmpl.constraint_end = token;
+        token = token.next;
+        return;
+      }
+    }
+    token = token.next;
+  }
+  error_at(tmpl.constraint_start.str, "unclosed template constraint");
+}
+
+/// Captures a `{ ... }` token span up to its matching closing brace.
+void capture_brace_body(Token** out_start, Token** out_end) {
   expect("{");
-  
   Token* start = token;
   Token* end = null;
   int nest = 1;
@@ -2213,23 +2409,24 @@ void parse_template() {
     }
     token = token.next;
   }
-  
-  if (nest != 0) {
-    error_at(start.str, "unclosed template body");
-  }
-  
+  if (nest != 0) error_at(start.str, "unclosed template body");
+  *out_start = start;
+  *out_end = end;
+}
+
+/// Parses a `template Name(Params...) [if (...)] { ... }` declaration.
+void parse_template() {
+  expect("template");
+  Token* name_tok = consume_ident();
+  if (!name_tok) error_at(token.str, "template name expected");
   assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
-  
+  TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
-  
-  char* param_name = cast(char*) calloc(1, param_tok.len + 1);
-  memcpy(param_name, param_tok.str, param_tok.len);
-  
-  registered_templates[registered_templates_count].name = name;
-  registered_templates[registered_templates_count].param_name = param_name;
-  registered_templates[registered_templates_count].body_start = start;
-  registered_templates[registered_templates_count].body_end = end;
+  tmpl.name = name;
+  parse_template_params(tmpl);
+  parse_template_constraint(tmpl);
+  capture_brace_body(&tmpl.body_start, &tmpl.body_end);
   registered_templates_count++;
 }
 
@@ -2384,87 +2581,181 @@ Token* type_to_tokens(Type* t) {
   return head;
 }
 
-char* mangle_template_name(const(char)* tmpl_name, Type* arg_type) {
-  char[200] buf;
-  char[100] type_mangled;
-  int len = 0;
+/// Appends the mangled representation of a single `TemplateArg` onto `dst` starting at `pos`.
+int append_mangled_arg(char* dst, int pos, TemplateArg* arg) {
+  if (arg.is_value) {
+    char[32] vbuf;
+    if (arg.int_val < 0) sprintf(&vbuf[0], "vn%d", -arg.int_val);
+    else sprintf(&vbuf[0], "v%d", arg.int_val);
+    for (int i = 0; vbuf[i]; i++) dst[pos++] = vbuf[i];
+    return pos;
+  }
+  Type* arg_type = &arg.type_val;
   for (int i = 0; arg_type.name[i]; i++) {
     char c = arg_type.name[i];
     if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
-      type_mangled[len++] = c;
+      dst[pos++] = c;
     } else {
-      type_mangled[len++] = '_';
+      dst[pos++] = '_';
     }
   }
-  for (int i = 0; i < arg_type.ptr_depth; i++) {
-    type_mangled[len++] = 'p';
-  }
+  for (int i = 0; i < arg_type.ptr_depth; i++) dst[pos++] = 'p';
+  if (arg_type.is_slice) dst[pos++] = 's';
   for (int i = 0; i < arg_type.array_dims; i++) {
-    type_mangled[len++] = 'a';
-    int sz = arg_type.array_sizes[i];
+    dst[pos++] = 'a';
     char[20] sz_buf;
-    sprintf(&sz_buf[0], "%d", sz);
-    for (int j = 0; sz_buf[j]; j++) {
-      type_mangled[len++] = sz_buf[j];
-    }
+    sprintf(&sz_buf[0], "%d", arg_type.array_sizes[i]);
+    for (int j = 0; sz_buf[j]; j++) dst[pos++] = sz_buf[j];
   }
-  type_mangled[len] = '\0';
-  
-  sprintf(&buf[0], "%s_%s", tmpl_name, &type_mangled[0]);
-  char* res = cast(char*) calloc(1, strlen(&buf[0]) + 1);
+  return pos;
+}
+
+/// Mangles a template name together with its instantiation arguments.
+char* mangle_template_name_args(const(char)* tmpl_name, TemplateArg* args, int arg_count) {
+  char[256] buf;
+  int pos = 0;
+  for (int i = 0; tmpl_name[i]; i++) buf[pos++] = tmpl_name[i];
+  for (int k = 0; k < arg_count; k++) {
+    buf[pos++] = '_';
+    pos = append_mangled_arg(&buf[0], pos, &args[k]);
+  }
+  buf[pos] = '\0';
+  char* res = cast(char*) calloc(1, pos + 1);
   strcpy(res, &buf[0]);
   return res;
 }
 
-Token* copy_and_substitute(TemplateSymbol* tmpl, Type* arg_type) {
-  Token* arg_tokens = type_to_tokens(arg_type);
-  char* mangled_name = mangle_template_name(tmpl.name, arg_type);
-  int mangled_len = cast(int) strlen(mangled_name);
-  
+/// Substitutes template parameters and self-name across token span `[start, end)`.
+Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, TemplateArg* args, int arg_count, char* mangled_name) {
+  int mangled_len = mangled_name ? cast(int) strlen(mangled_name) : 0;
   Token* new_head = null;
   Token* prev = null;
-  
-  for (Token* curr = tmpl.body_start; curr && curr != tmpl.body_end; curr = curr.next) {
-    Token* p;
-    if (curr.kind == TokenKind.TK_identifier && curr.len == strlen(tmpl.param_name) && strncmp(curr.str, tmpl.param_name, curr.len) == 0) {
-      Token* arg_head = null;
-      Token* arg_prev = null;
-      for (Token* ac = arg_tokens; ac; ac = ac.next) {
-        Token* at = cast(Token*) calloc(1, Token.sizeof);
-        at.kind = ac.kind;
-        at.str = ac.str;
-        at.len = ac.len;
-        if (!arg_head) arg_head = at;
-        if (arg_prev) arg_prev.next = at;
-        arg_prev = at;
+
+  for (Token* curr = start; curr && curr != end; curr = curr.next) {
+    int matched = -1;
+    if (curr.kind == TokenKind.TK_identifier) {
+      for (int k = 0; k < tmpl.param_count && k < arg_count; k++) {
+        if (curr.len == strlen(tmpl.param_names[k]) && strncmp(curr.str, tmpl.param_names[k], curr.len) == 0) {
+          matched = k;
+          break;
+        }
       }
-      p = arg_head;
-      if (!new_head) new_head = p;
-      if (prev) prev.next = p;
-      prev = arg_prev;
-    } 
-    else if (curr.kind == TokenKind.TK_identifier && curr.len == strlen(tmpl.name) && strncmp(curr.str, tmpl.name, curr.len) == 0) {
-      p = cast(Token*) calloc(1, Token.sizeof);
+    }
+    if (matched >= 0) {
+      if (args[matched].is_value) {
+        Token* nt = cast(Token*) calloc(1, Token.sizeof);
+        char* nstr = cast(char*) calloc(1, 24);
+        sprintf(nstr, "%d", args[matched].int_val);
+        nt.kind = TokenKind.TK_num;
+        nt.str = nstr;
+        nt.len = cast(int) strlen(nstr);
+        nt.val = args[matched].int_val;
+        if (!new_head) new_head = nt;
+        if (prev) prev.next = nt;
+        prev = nt;
+      } else {
+        Token* arg_tokens = type_to_tokens(&args[matched].type_val);
+        for (Token* ac = arg_tokens; ac; ac = ac.next) {
+          Token* at = cast(Token*) calloc(1, Token.sizeof);
+          at.kind = ac.kind;
+          at.str = ac.str;
+          at.len = ac.len;
+          at.val = ac.val;
+          if (!new_head) new_head = at;
+          if (prev) prev.next = at;
+          prev = at;
+        }
+      }
+      continue;
+    }
+    Token* p = cast(Token*) calloc(1, Token.sizeof);
+    if (mangled_name && curr.kind == TokenKind.TK_identifier &&
+        curr.len == strlen(tmpl.name) && strncmp(curr.str, tmpl.name, curr.len) == 0) {
       p.kind = TokenKind.TK_identifier;
       p.str = mangled_name;
       p.len = mangled_len;
       p.val = curr.val;
-      if (!new_head) new_head = p;
-      if (prev) prev.next = p;
-      prev = p;
-    } 
-    else {
-      p = cast(Token*) calloc(1, Token.sizeof);
+    } else {
       p.kind = curr.kind;
       p.str = curr.str;
       p.len = curr.len;
       p.val = curr.val;
-      if (!new_head) new_head = p;
-      if (prev) prev.next = p;
-      prev = p;
     }
+    if (!new_head) new_head = p;
+    if (prev) prev.next = p;
+    prev = p;
   }
   return new_head;
+}
+
+/// Evaluates a template's optional `if (...)` constraint under substituted arguments.
+bool eval_template_constraint(TemplateSymbol* tmpl, TemplateArg* args, int arg_count) {
+  if (!tmpl.constraint_start) return true;
+  Token* subst = copy_and_substitute_span(tmpl.constraint_start, tmpl.constraint_end, tmpl, args, arg_count, null);
+  Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
+  eof_tok.kind = TokenKind.TK_eof;
+  eof_tok.str = cast(char*) "";
+  if (subst) {
+    Token* tail = subst;
+    while (tail.next) tail = tail.next;
+    tail.next = eof_tok;
+  } else {
+    subst = eof_tok;
+  }
+  Token* saved = token;
+  token = subst;
+  Node* cond = expr();
+  int ok = eval_const_expr(cond);
+  token = saved;
+  return ok != 0;
+}
+
+/// Parses template instantiation arguments after `!` (`!int` or `!(int, 4)`).
+int parse_template_args(TemplateArg* args) {
+  int count = 0;
+  if (consume("(")) {
+    while (!consume(")")) {
+      assert(count < MAX_TEMPLATE_PARAMS, "too many template arguments");
+      if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+        args[count].is_value = false;
+        parse_type(&args[count].type_val);
+      } else {
+        args[count].is_value = true;
+        args[count].int_val = eval_const_expr(expr());
+      }
+      count++;
+      consume(",");
+    }
+    return count;
+  }
+  if (token.kind == TokenKind.TK_num) {
+    args[0].is_value = true;
+    args[0].int_val = expect_number();
+    return 1;
+  }
+  Token* tok = consume_ident();
+  if (!tok) error_at(token.str, "template argument expected");
+  args[0].is_value = false;
+  args[0].type_val.name = cast(char*) calloc(1, tok.len + 1);
+  memcpy(cast(char*) args[0].type_val.name, tok.str, tok.len);
+  args[0].type_val.ptr_depth = 0;
+  args[0].type_val.array_dims = 0;
+  args[0].type_val.is_slice = false;
+  args[0].type_val.is_ref = false;
+  args[0].type_val.fn_type_id = 0;
+  while (consume("*")) args[0].type_val.ptr_depth++;
+  return 1;
+}
+
+/// Finds a registered template overload matching `base_name`, arity, and `if (...)` constraint.
+TemplateSymbol* match_template_overload(const(char)* base_name, TemplateArg* args, int arg_count) {
+  for (int i = 0; i < registered_templates_count; i++) {
+    TemplateSymbol* cand = &registered_templates[i];
+    if (strcmp(cand.name, base_name) != 0) continue;
+    if (cand.param_count != arg_count) continue;
+    if (eval_template_constraint(cand, args, arg_count)) return cand;
+  }
+  return null;
 }
 
 void parse_template_body_decl() {
@@ -2472,6 +2763,17 @@ void parse_template_body_decl() {
   if (is_token("struct")) { parse_struct(); return; }
   if (is_token("union")) { parse_union(); return; }
   if (is_token("enum")) { parse_enum(); return; }
+  if (is_token("alias")) { parse_alias(); return; }
+  if (is_token("static")) {
+    if (token.next && token.next.len == 2 && strncmp(token.next.str, "if", 2) == 0) {
+      parse_static_if(true);
+      return;
+    }
+    if (token.next && token.next.len == 6 && strncmp(token.next.str, "assert", 6) == 0) {
+      parse_static_assert();
+      return;
+    }
+  }
   if (!is_type_name(token.str, token.len)) {
     error_at(token.str, "invalid declaration in template body");
   }
@@ -2492,32 +2794,29 @@ void parse_template_body_decl() {
 }
 
 char* resolve_template_instantiation(const(char)* base_name) {
-  TemplateSymbol* tmpl = find_template(base_name);
-  if (!tmpl) return cast(char*) base_name;
+  if (!find_template(base_name)) return cast(char*) base_name;
 
   expect("!");
-  Type arg_type;
-  if (consume("(")) {
-    parse_type(&arg_type);
-    expect(")");
-  } else {
-    Token* tok = consume_ident();
-    if (!tok) error_at(token.str, "template argument type expected");
-    arg_type.name = cast(char*) calloc(1, tok.len + 1);
-    memcpy(cast(char*)arg_type.name, tok.str, tok.len);
-    arg_type.ptr_depth = 0;
-    arg_type.array_dims = 0;
-    arg_type.is_slice = false;
-    arg_type.is_ref = false;
-    arg_type.fn_type_id = 0;
-    while (consume("*")) arg_type.ptr_depth++;
-  }
+  TemplateArg[MAX_TEMPLATE_PARAMS] args;
+  int arg_count = parse_template_args(&args[0]);
 
-  char* name = mangle_template_name(tmpl.name, &arg_type);
+  TemplateSymbol* tmpl = match_template_overload(base_name, &args[0], arg_count);
+  if (!tmpl) error("no matching template overload for instantiation");
+
+  char* name = mangle_template_name_args(tmpl.name, &args[0], arg_count);
   if (is_type_name(name, cast(int) strlen(name))) return name;
   if (find_function(name) != null) return name;
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, name) == 0) return name;
+  }
+  int dummy_const;
+  Token tmp_tok;
+  tmp_tok.str = name;
+  tmp_tok.len = cast(int) strlen(name);
+  if (lookup_constant(&tmp_tok, &dummy_const)) return name;
 
-  Token* inst_tokens = copy_and_substitute(tmpl, &arg_type);
+  Token* inst_tokens = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &args[0], arg_count, name);
+  if (!inst_tokens) return name;
   Token* tail = inst_tokens;
   while (tail.next) tail = tail.next;
   tail.next = token;
@@ -2566,6 +2865,36 @@ unittest {
   assert(strcmp(registered_functions[0].unmangled_name, "swap_char") == 0);
 }
 
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "struct Pair(K, V) { K a; V b; } struct Vec(T, int N) { T[N] data; } enum bool isInt(T) = is(T == int); int pick(T)() if (is(T == int)) { return 1; } int pick(T)() if (is(T == double)) { return 2; } static assert(isInt!int); static assert(!isInt!double);";
+  token = tokenize(user_input);
+  program();
+
+  user_input = cast(char*) "Pair!(int, double) p;";
+  token = tokenize(user_input);
+  Node* pd = stmt();
+  assert(pd != null && strcmp(pd.type.name, "Pair_int_double") == 0);
+  assert(find_struct("Pair_int_double") != null);
+
+  user_input = cast(char*) "Vec!(int, 4) v;";
+  token = tokenize(user_input);
+  Node* vd = stmt();
+  assert(vd != null && strcmp(vd.type.name, "Vec_int_v4") == 0);
+  StructType* vst = find_struct("Vec_int_v4");
+  assert(vst != null && vst.size == 16);
+
+  user_input = cast(char*) "pick!int();";
+  token = tokenize(user_input);
+  Node* c1 = stmt();
+  assert(c1 != null && strncmp(c1.ident.str, "pick_int", c1.ident.len) == 0);
+  user_input = cast(char*) "pick!double();";
+  token = tokenize(user_input);
+  Node* c2 = stmt();
+  assert(c2 != null && strncmp(c2.ident.str, "pick_double", c2.ident.len) == 0);
+  reset_ast_state();
+}
+
 /**
  * Parses an enum declaration (manifest constants, anonymous, or named).
  * EBNF: enum_decl = "enum" "{" (ident ("=" num)? ",")* "}"
@@ -2591,15 +2920,55 @@ void parse_enum() {
     return;
   }
 
-  // Optional explicit type for manifest constant: enum int X = expr;
+  // Optional explicit type for manifest constant or enum template: enum bool X = ...; / enum bool X(T) = ...;
   if (is_type_name(token.str, token.len) && token.next && token.next.kind == TokenKind.TK_identifier &&
-      token.next.next && token.next.next.len == 1 && token.next.next.str[0] == '=') {
+      token.next.next && token.next.next.len == 1 &&
+      (token.next.next.str[0] == '=' || token.next.next.str[0] == '(')) {
     Type ignored_t;
     parse_type(&ignored_t);
   }
   
   Token* name_tok = consume_ident();
   if (!name_tok) error_at(token.str, "enum name or '{' expected");
+
+  if (is_token("(")) {
+    assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
+    TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
+    char* ename = cast(char*) calloc(1, name_tok.len + 1);
+    memcpy(ename, name_tok.str, name_tok.len);
+    tmpl.name = ename;
+    parse_template_params(tmpl);
+    parse_template_constraint(tmpl);
+    expect("=");
+    Token* estart = token;
+    int pnest = 0;
+    while (token && token.kind != TokenKind.TK_eof) {
+      if (token.len == 1 && token.str[0] == '(') pnest++;
+      else if (token.len == 1 && token.str[0] == ')') pnest--;
+      else if (pnest == 0 && token.len == 1 && token.str[0] == ';') break;
+      token = token.next;
+    }
+    Token* eend = token;
+    expect(";");
+    Token* kw_tok = make_synth_token(TokenKind.TK_reserved, "enum");
+    Token* nm_tok = make_synth_token(TokenKind.TK_identifier, ename);
+    Token* eq_tok = make_synth_token(TokenKind.TK_reserved, "=");
+    Token* semi_tok = make_synth_token(TokenKind.TK_reserved, ";");
+    Token* expr_tail = null;
+    Token* expr_head = clone_token_range(estart, eend, &expr_tail);
+    kw_tok.next = nm_tok;
+    nm_tok.next = eq_tok;
+    if (expr_head) {
+      eq_tok.next = expr_head;
+      expr_tail.next = semi_tok;
+    } else {
+      eq_tok.next = semi_tok;
+    }
+    tmpl.body_start = kw_tok;
+    tmpl.body_end = null;
+    registered_templates_count++;
+    return;
+  }
   
   if (consume("=")) {
     int val = eval_const_expr(expr());
@@ -2799,6 +3168,71 @@ unittest {
   assert(fs_getref != null && fs_getref.return_type.is_ref && strcmp(fs_getref.return_type.name, "int") == 0);
 }
 
+/// Returns true if `start` begins a shorthand function template `Ret name(TParams)(Params) [if (...)] { ... }`.
+bool is_shorthand_fn_template(Token* start) {
+  Token* t = start;
+  if (t && t.len == 3 && strncmp(t.str, "ref", 3) == 0) t = t.next;
+  if (!t || t.kind != TokenKind.TK_identifier) return false;
+  t = t.next;
+  t = skip_ptr_stars(t);
+  while (t && t.len == 1 && t.str[0] == '[') t = skip_balanced_tokens(t, '[', ']');
+  if (!t || t.kind != TokenKind.TK_identifier) return false;
+  t = t.next;
+  if (!t || t.len != 1 || t.str[0] != '(') return false;
+  t = skip_balanced_tokens(t, '(', ')');
+  return t && t.len == 1 && t.str[0] == '(';
+}
+
+/// Parses a shorthand function template `Ret name(TParams)(Params) [if (...)] { ... }`.
+void parse_shorthand_fn_template() {
+  Token* ret_start = token;
+  if (token && token.len == 3 && strncmp(token.str, "ref", 3) == 0) token = token.next;
+  token = token.next; // return type ident
+  token = skip_ptr_stars(token);
+  while (token && token.len == 1 && token.str[0] == '[') token = skip_balanced_tokens(token, '[', ']');
+  Token* ret_end = token;
+  Token* name_tok = expect_ident();
+
+  assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
+  TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
+  char* name = cast(char*) calloc(1, name_tok.len + 1);
+  memcpy(name, name_tok.str, name_tok.len);
+  tmpl.name = name;
+
+  parse_template_params(tmpl);
+  Token* fn_params_start = token;
+  token = skip_balanced_tokens(token, '(', ')');
+  Token* fn_params_end = token;
+  parse_template_constraint(tmpl);
+
+  Token* bstart = null;
+  Token* bend = null;
+  capture_brace_body(&bstart, &bend);
+
+  Token* ret_tail = null;
+  Token* ret_head = clone_token_range(ret_start, ret_end, &ret_tail);
+  Token* nm_tok = make_synth_token(TokenKind.TK_identifier, name);
+  Token* fp_tail = null;
+  Token* fp_head = clone_token_range(fn_params_start, fn_params_end, &fp_tail);
+  Token* lb_tok = make_synth_token(TokenKind.TK_reserved, "{");
+  Token* rb_tok = make_synth_token(TokenKind.TK_reserved, "}");
+  Token* body_tail = null;
+  Token* body_head = clone_token_range(bstart, bend, &body_tail);
+
+  ret_tail.next = nm_tok;
+  nm_tok.next = fp_head;
+  fp_tail.next = lb_tok;
+  if (body_head) {
+    lb_tok.next = body_head;
+    body_tail.next = rb_tok;
+  } else {
+    lb_tok.next = rb_tok;
+  }
+  tmpl.body_start = ret_head;
+  tmpl.body_end = null;
+  registered_templates_count++;
+}
+
 /**
  * Parses the entire program.
  * EBNF: program = (struct_decl | enum_decl | global_decl | defun | untyped_defun)*
@@ -2853,6 +3287,10 @@ void parse_top_level() {
   }
   if (is_token("debug")) {
     parse_debug(true);
+    return;
+  }
+  if (is_shorthand_fn_template(token)) {
+    parse_shorthand_fn_template();
     return;
   }
   

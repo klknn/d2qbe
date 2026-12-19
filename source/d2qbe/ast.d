@@ -124,11 +124,22 @@ struct StructType {
 StructType[MAX_STRUCTS] registered_structs;
 int registered_structs_count = 0;
 
+struct TemplateArg {
+  bool is_value;
+  Type type_val;
+  int int_val;
+}
+
 struct TemplateSymbol {
   const(char)* name;
   const(char)* param_name;
+  const(char)*[MAX_TEMPLATE_PARAMS] param_names;
+  bool[MAX_TEMPLATE_PARAMS] param_is_value;
+  int param_count;
   Token* body_start;
   Token* body_end;
+  Token* constraint_start;
+  Token* constraint_end;
 }
 TemplateSymbol[MAX_TEMPLATES] registered_templates;
 int registered_templates_count = 0;
