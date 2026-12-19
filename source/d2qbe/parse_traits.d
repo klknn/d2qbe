@@ -11,6 +11,66 @@ import d2qbe.tokenize;
 import d2qbe.c_declarations;
 import d2qbe.config;
 
+/// Returns true if `tok` matches the C string `s`.
+bool tok_eq(const(Token)* tok, const(char)* s) {
+  if (!tok || !s) return false;
+  int n = cast(int) strlen(s);
+  return tok.len == n && strncmp(tok.str, s, n) == 0;
+}
+
+/// Duplicates `tok`'s text into a null-terminated heap string.
+char* dup_tok_str(const(Token)* tok) {
+  char* buf = cast(char*) calloc(1, tok.len + 1);
+  memcpy(buf, tok.str, tok.len);
+  return buf;
+}
+
+/// Advances `token` until a top-level `)` (at paren-depth 0) or EOF.
+void skip_to_matching_rparen() {
+  int depth = 0;
+  while (token && !at_eof()) {
+    if (token.len == 1 && token.str[0] == '(') depth++;
+    else if (token.len == 1 && token.str[0] == ')') {
+      if (depth == 0) break;
+      depth--;
+    }
+    token = token.next;
+  }
+}
+
+/// Consumes a D type qualifier token and returns its `QUAL_*` bit, or 0 if none.
+int consume_qualifier_bit() {
+  if (consume("const")) return QUAL_CONST;
+  if (consume("immutable")) return QUAL_IMMUTABLE;
+  if (consume("shared")) return QUAL_SHARED;
+  if (consume("inout")) return QUAL_INOUT;
+  return 0;
+}
+
+/// Returns true if `name` appears as a space-delimited word in `list`.
+bool name_in_list(const(char)* name, const(char)* list) {
+  if (!name || !list) return false;
+  int nlen = cast(int) strlen(name);
+  int i = 0;
+  while (list[i] != 0) {
+    int start = i;
+    while (list[i] != 0 && list[i] != ' ') i++;
+    if (i - start == nlen && strncmp(name, list + start, nlen) == 0) return true;
+    if (list[i] == ' ') i++;
+  }
+  return false;
+}
+
+/// Returns true if `t` is a bare named type with no pointers, slices, arrays, or fn types.
+bool is_plain_type(Type* t) {
+  return t != null && t.name != null && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0 && t.fn_type_id == 0;
+}
+
+/// Returns true if `t` is a direct function pointer or delegate type.
+bool is_unwrapped_callable(Type* t) {
+  return t != null && t.fn_type_id > 0 && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0;
+}
+
 /// Collects field/method names of a struct or member names of a named enum.
 int collect_struct_member_names(const(char)* struct_name, const(char)** out_names, int max_names) {
   int count = 0;
@@ -31,15 +91,14 @@ int collect_struct_member_names(const(char)* struct_name, const(char)** out_name
   int plen = cast(int) strlen(&prefix[0]);
   for (int i = 0; i < registered_functions_count && count < max_names; i++) {
     const(char)* uname = registered_functions[i].unmangled_name;
-    if (strncmp(uname, &prefix[0], plen) == 0) {
-      const(char)* mname = uname + plen;
-      if (strcmp(mname, "__ctor") == 0 || strcmp(mname, "__dtor") == 0) continue;
-      bool dup = false;
-      for (int j = 0; j < count; j++) {
-        if (strcmp(out_names[j], mname) == 0) { dup = true; break; }
-      }
-      if (!dup) out_names[count++] = mname;
+    if (strncmp(uname, &prefix[0], plen) != 0) continue;
+    const(char)* mname = uname + plen;
+    if (strcmp(mname, "__ctor") == 0 || strcmp(mname, "__dtor") == 0) continue;
+    bool dup = false;
+    for (int j = 0; j < count; j++) {
+      if (strcmp(out_names[j], mname) == 0) { dup = true; break; }
     }
+    if (!dup) out_names[count++] = mname;
   }
   return count;
 }
@@ -67,58 +126,40 @@ int collect_fn_attr_names(const(char)* fn_name, const(char)** out_names, int max
   return count;
 }
 
-
 /// Returns true if two `Type` descriptors represent the exact same type.
 bool types_equal(Type* a, Type* b) {
   if (!a || !b || !a.name || !b.name) return false;
   if (strcmp(a.name, b.name) != 0) return false;
-  if (a.ptr_depth != b.ptr_depth) return false;
-  if (a.is_slice != b.is_slice) return false;
-  if (a.array_dims != b.array_dims) return false;
-  if (a.fn_type_id != b.fn_type_id) return false;
-  if (a.qualifiers != b.qualifiers) return false;
+  if (a.ptr_depth != b.ptr_depth || a.is_slice != b.is_slice) return false;
+  if (a.array_dims != b.array_dims || a.fn_type_id != b.fn_type_id || a.qualifiers != b.qualifiers) return false;
   for (int i = 0; i < a.array_dims; i++) {
     if (a.array_sizes[i] != b.array_sizes[i]) return false;
   }
   return true;
 }
 
-/// Returns true if `t` is a built-in scalar numeric type (for `is(T : U)` checks).
-bool is_numeric_scalar_type(Type* t) {
-  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
-  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0 ||
-         strcmp(t.name, "char") == 0 || strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 ||
-         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 ||
-         strcmp(t.name, "dchar") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0 ||
-         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0 ||
-         strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
-}
-
 /// Returns true if `t` is a D integral type (matching `__traits(isIntegral, T)`).
 bool is_d_integral_type(Type* t) {
-  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
-  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0 ||
-         strcmp(t.name, "char") == 0 || strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 ||
-         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 ||
-         strcmp(t.name, "dchar") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0 ||
-         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0;
+  return is_plain_type(t) &&
+         name_in_list(t.name, "bool byte ubyte char short ushort wchar int uint dchar long ulong size_t ptrdiff_t");
 }
 
 /// Returns true if `t` is a D floating-point type (matching `__traits(isFloating, T)`).
 bool is_d_floating_type(Type* t) {
-  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
-  return strcmp(t.name, "float") == 0 || strcmp(t.name, "double") == 0;
+  return is_plain_type(t) && name_in_list(t.name, "float double");
+}
+
+/// Returns true if `t` is a built-in scalar numeric type (for `is(T : U)` checks).
+bool is_numeric_scalar_type(Type* t) {
+  return is_d_integral_type(t) || is_d_floating_type(t);
 }
 
 /// Returns true if `t` is a D unsigned integral/character type (matching `__traits(isUnsigned, T)`).
 bool is_d_unsigned_type(Type* t) {
-  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return false;
-  return strcmp(t.name, "bool") == 0 || strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "ushort") == 0 ||
-         strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 || strcmp(t.name, "size_t") == 0 ||
-         strcmp(t.name, "char") == 0 || strcmp(t.name, "wchar") == 0 || strcmp(t.name, "dchar") == 0;
+  return is_plain_type(t) && name_in_list(t.name, "bool ubyte ushort uint ulong size_t char wchar dchar");
 }
 
-/// Returns true if `struct_name` has a field or member function named `mem_tok`.
+/// Returns true if `struct_name` has a field or member function named `mem_str[0..mem_len]`.
 bool struct_has_member_name(const(char)* struct_name, const(char)* mem_str, int mem_len) {
   StructType* st = find_struct(struct_name);
   if (!st) return false;
@@ -128,10 +169,7 @@ bool struct_has_member_name(const(char)* struct_name, const(char)* mem_str, int 
   if (find_member(st, &mt) != null) return true;
   char[256] buf;
   snprintf(&buf[0], 256, "_D_struct_%s_%.*s", struct_name, mem_len, mem_str);
-  for (int i = 0; i < registered_functions_count; i++) {
-    if (strcmp(registered_functions[i].unmangled_name, &buf[0]) == 0) return true;
-  }
-  return false;
+  return find_fn_symbol_by_name(&buf[0]) != null;
 }
 
 /// Initializes a plain unqualified scalar/named `Type` descriptor.
@@ -148,7 +186,7 @@ void init_plain_type(Type* t, const(char)* name) {
 
 /// Returns numeric promotion rank (higher wins in `CommonType` / binary ops).
 int numeric_promo_rank(Type* t) {
-  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return -1;
+  if (!is_plain_type(t)) return -1;
   if (strcmp(t.name, "double") == 0) return 6;
   if (strcmp(t.name, "float") == 0) return 5;
   if (strcmp(t.name, "ulong") == 0 || strcmp(t.name, "size_t") == 0) return 4;
@@ -161,17 +199,11 @@ int numeric_promo_rank(Type* t) {
 
 /// Computes the common promoted type of `a` and `b` into `out_t`.
 bool promote_common_type(Type* a, Type* b, Type* out_t) {
-  if (types_equal(a, b)) {
-    *out_t = *a;
-    return true;
-  }
+  if (types_equal(a, b)) { *out_t = *a; return true; }
   int ra = numeric_promo_rank(a);
   int rb = numeric_promo_rank(b);
   if (ra >= 0 && rb >= 0) {
-    if (ra == 0 && rb == 0) {
-      init_plain_type(out_t, "int");
-      return true;
-    }
+    if (ra == 0 && rb == 0) { init_plain_type(out_t, "int"); return true; }
     if (ra >= rb) *out_t = *a;
     else *out_t = *b;
     out_t.qualifiers = 0;
@@ -186,30 +218,65 @@ bool find_method_return_type(const(char)* struct_name, const(Token)* mem_tok, Ty
   if (!struct_name || !mem_tok) return false;
   char[256] buf;
   snprintf(&buf[0], 256, "_D_struct_%s_%.*s", struct_name, mem_tok.len, mem_tok.str);
-  for (int i = 0; i < registered_functions_count; i++) {
-    if (strcmp(registered_functions[i].unmangled_name, &buf[0]) == 0) {
-      *out_t = registered_functions[i].return_type;
+  FunctionSymbol* fs = find_fn_symbol_by_name(&buf[0]);
+  if (!fs) return false;
+  *out_t = fs.return_type;
+  return true;
+}
+
+/// Infers the type of a `.member` expression node.
+bool infer_dot_type(Node* e, Type* out_t) {
+  Type base;
+  if (!infer_expr_type(e.lhs, &base)) return false;
+  if (tok_eq(e.ident, "length") && (base.is_slice || base.array_dims > 0)) {
+    init_plain_type(out_t, "size_t");
+    return true;
+  }
+  if (tok_eq(e.ident, "ptr") && (base.is_slice || base.array_dims > 0)) {
+    *out_t = base;
+    out_t.is_slice = false;
+    out_t.array_dims = 0;
+    out_t.ptr_depth = out_t.ptr_depth + 1;
+    return true;
+  }
+  StructType* st = find_struct(base.name);
+  if (!st) return false;
+  Member* m = find_member(st, e.ident);
+  if (m) { *out_t = m.type; return true; }
+  if (!find_method_return_type(base.name, e.ident, out_t)) return false;
+  if (e.lhs.kind == NodeKind.NK_num && e.lhs.type.name != null) {
+    init_plain_type(out_t, "__fnptr");
+    out_t.fn_type_id = 1;
+  }
+  return true;
+}
+
+/// Infers the return type of a function or method call expression node.
+bool infer_call_type(Node* e, Type* out_t) {
+  if (e.type.name != null) { *out_t = e.type; return true; }
+  if (e.lhs && e.lhs.kind == NodeKind.NK_dot) {
+    Type base;
+    if (infer_expr_type(e.lhs.lhs, &base) && find_method_return_type(base.name, e.lhs.ident, out_t)) {
       return true;
     }
   }
-  return false;
+  if (!e.ident) return false;
+  char* fn_name = dup_tok_str(e.ident);
+  FunctionSymbol* fs = find_fn_symbol_by_name(fn_name);
+  if (!fs) return false;
+  *out_t = fs.return_type;
+  return true;
 }
 
 /// Infers the static `Type` of an AST expression node (used by `typeof(...)` and `__traits`).
 bool infer_expr_type(Node* e, Type* out_t) {
   if (!e || !out_t) return false;
   if (e.kind == NodeKind.NK_num) {
-    if (e.type.name != null) {
-      *out_t = e.type;
-      return true;
-    }
-    init_plain_type(out_t, "int");
+    if (e.type.name != null) *out_t = e.type;
+    else init_plain_type(out_t, "int");
     return true;
   }
-  if (e.kind == NodeKind.NK_float_num) {
-    init_plain_type(out_t, "double");
-    return true;
-  }
+  if (e.kind == NodeKind.NK_float_num) { init_plain_type(out_t, "double"); return true; }
   if (e.kind == NodeKind.NK_str_literal) {
     init_plain_type(out_t, "char");
     out_t.ptr_depth = 1;
@@ -219,16 +286,10 @@ bool infer_expr_type(Node* e, Type* out_t) {
   if (e.kind == NodeKind.NK_lvar) {
     if (find_parse_var(e.ident, out_t)) return true;
     int dummy_val;
-    if (lookup_constant(e.ident, &dummy_val)) {
-      init_plain_type(out_t, "int");
-      return true;
-    }
+    if (lookup_constant(e.ident, &dummy_val)) { init_plain_type(out_t, "int"); return true; }
     return false;
   }
-  if (e.kind == NodeKind.NK_cast_) {
-    *out_t = e.type;
-    return true;
-  }
+  if (e.kind == NodeKind.NK_cast_) { *out_t = e.type; return true; }
   if (e.kind == NodeKind.NK_addr) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
     out_t.ptr_depth = out_t.ptr_depth + 1;
@@ -246,63 +307,8 @@ bool infer_expr_type(Node* e, Type* out_t) {
     out_t.qualifiers = 0;
     return true;
   }
-  if (e.kind == NodeKind.NK_dot) {
-    Type base;
-    if (!infer_expr_type(e.lhs, &base)) return false;
-    if (e.ident && e.ident.len == 6 && strncmp(e.ident.str, "length", 6) == 0 && (base.is_slice || base.array_dims > 0)) {
-      init_plain_type(out_t, "size_t");
-      return true;
-    }
-    if (e.ident && e.ident.len == 3 && strncmp(e.ident.str, "ptr", 3) == 0 && (base.is_slice || base.array_dims > 0)) {
-      *out_t = base;
-      out_t.is_slice = false;
-      out_t.array_dims = 0;
-      out_t.ptr_depth = out_t.ptr_depth + 1;
-      return true;
-    }
-    StructType* st = find_struct(base.name);
-    if (st) {
-      Member* m = find_member(st, e.ident);
-      if (m) {
-        *out_t = m.type;
-        return true;
-      }
-      if (find_method_return_type(base.name, e.ident, out_t)) {
-        if (e.lhs.kind == NodeKind.NK_num && e.lhs.type.name != null) {
-          init_plain_type(out_t, "__fnptr");
-          out_t.fn_type_id = 1;
-        }
-        return true;
-      }
-    }
-    return false;
-  }
-  if (e.kind == NodeKind.NK_funcall) {
-    if (e.type.name != null) {
-      *out_t = e.type;
-      return true;
-    }
-    if (e.lhs && e.lhs.kind == NodeKind.NK_dot) {
-      Type base;
-      if (infer_expr_type(e.lhs.lhs, &base) && find_method_return_type(base.name, e.lhs.ident, out_t)) {
-        return true;
-      }
-    }
-    if (e.ident) {
-      char[256] fn_buf;
-      int flen = e.ident.len < 255 ? e.ident.len : 255;
-      memcpy(&fn_buf[0], e.ident.str, flen);
-      fn_buf[flen] = '\0';
-      for (int i = 0; i < registered_functions_count; i++) {
-        if (strcmp(registered_functions[i].unmangled_name, &fn_buf[0]) == 0 ||
-            strcmp(registered_functions[i].name, &fn_buf[0]) == 0) {
-          *out_t = registered_functions[i].return_type;
-          return true;
-        }
-      }
-    }
-    return false;
-  }
+  if (e.kind == NodeKind.NK_dot) return infer_dot_type(e, out_t);
+  if (e.kind == NodeKind.NK_funcall) return infer_call_type(e, out_t);
   if (e.kind == NodeKind.NK_ternary) {
     Type t1;
     Type t2;
@@ -328,83 +334,107 @@ bool infer_expr_type(Node* e, Type* out_t) {
   return false;
 }
 
+/// Checks a single statement inside a `__traits(compiles, { ... })` block.
+bool eval_compiles_block_stmt() {
+  if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+    Type vt;
+    parse_type(&vt);
+    Token* id = consume_ident();
+    if (!id) return false;
+    register_parse_local(dup_tok_str(id), &vt);
+    if (consume("=")) {
+      Type rt;
+      if (!infer_expr_type(expr(), &rt)) return false;
+    }
+    return consume(";");
+  }
+  if (consume("auto")) {
+    Token* id = consume_ident();
+    if (!id || !consume("=")) return false;
+    Type rt;
+    if (!infer_expr_type(expr(), &rt)) return false;
+    register_parse_local(dup_tok_str(id), &rt);
+    return consume(";");
+  }
+  Node* e = expr();
+  if (!e) return false;
+  if (e.kind == NodeKind.NK_assign) {
+    Type lt;
+    Type rt;
+    if (!infer_expr_type(e.lhs, &lt) || !infer_expr_type(e.rhs, &rt)) return false;
+    if ((lt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0) return false;
+    if (!types_equal(&lt, &rt) && !(is_numeric_scalar_type(&lt) && is_numeric_scalar_type(&rt))) return false;
+  } else {
+    Type et;
+    if (!infer_expr_type(e, &et)) return false;
+  }
+  return consume(";");
+}
+
 /// Evaluates a speculative `__traits(compiles, ...)` query without aborting on errors.
 int eval_traits_compiles() {
   int saved_locals = parse_locals_count;
   int ok = 1;
   if (consume("{")) {
     while (token && !at_eof() && !consume("}")) {
-      if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
-        Type vt;
-        parse_type(&vt);
-        Token* id = consume_ident();
-        if (!id) { ok = 0; break; }
-        char* vname = cast(char*) calloc(1, id.len + 1);
-        memcpy(vname, id.str, id.len);
-        register_parse_local(vname, &vt);
-        if (consume("=")) {
-          Node* rhs = expr();
-          Type rt;
-          if (!infer_expr_type(rhs, &rt)) { ok = 0; break; }
-        }
-        if (!consume(";")) { ok = 0; break; }
-      } else if (consume("auto")) {
-        Token* id = consume_ident();
-        if (!id || !consume("=")) { ok = 0; break; }
-        Node* rhs = expr();
-        Type rt;
-        if (!infer_expr_type(rhs, &rt)) { ok = 0; break; }
-        char* vname = cast(char*) calloc(1, id.len + 1);
-        memcpy(vname, id.str, id.len);
-        register_parse_local(vname, &rt);
-        if (!consume(";")) { ok = 0; break; }
-      } else {
-        Node* e = expr();
-        if (!e) { ok = 0; break; }
-        if (e.kind == NodeKind.NK_assign) {
-          Type lt;
-          Type rt;
-          if (!infer_expr_type(e.lhs, &lt) || !infer_expr_type(e.rhs, &rt)) { ok = 0; break; }
-          if ((lt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0) { ok = 0; break; }
-          if (!types_equal(&lt, &rt) && !(is_numeric_scalar_type(&lt) && is_numeric_scalar_type(&rt))) { ok = 0; break; }
-        } else {
-          Type et;
-          if (!infer_expr_type(e, &et)) { ok = 0; break; }
-        }
-        if (!consume(";")) { ok = 0; break; }
-      }
+      if (!eval_compiles_block_stmt()) { ok = 0; break; }
     }
-    int depth = 0;
-    while (token && !at_eof()) {
-      if (token.len == 1 && token.str[0] == '(') depth++;
-      else if (token.len == 1 && token.str[0] == ')') {
-        if (depth == 0) break;
-        depth--;
-      }
-      token = token.next;
-    }
+    skip_to_matching_rparen();
   } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
     Type t;
     parse_type(&t);
-    if (is_token(".")) {
-      consume(".");
+    if (consume(".")) {
       Token* mem = consume_ident();
       if (!mem) ok = 0;
-      else if (mem.len == 4 && strncmp(mem.str, "init", 4) == 0) ok = 1;
-      else if (mem.len == 6 && strncmp(mem.str, "sizeof", 6) == 0) ok = 1;
-      else if (mem.len == 7 && strncmp(mem.str, "alignof", 7) == 0) ok = 1;
-      else if (!struct_has_member_name(t.name, mem.str, mem.len)) ok = 0;
+      else if (!tok_eq(mem, "init") && !tok_eq(mem, "sizeof") && !tok_eq(mem, "alignof") &&
+               !struct_has_member_name(t.name, mem.str, mem.len)) ok = 0;
     }
-    while (token && !at_eof() && !is_token(")")) token = token.next;
+    skip_to_matching_rparen();
   } else {
-    Node* e = expr();
     Type et;
-    if (!e || !infer_expr_type(e, &et)) ok = 0;
-    while (token && !at_eof() && !is_token(")")) token = token.next;
+    if (!infer_expr_type(expr(), &et)) ok = 0;
+    skip_to_matching_rparen();
   }
   parse_locals_count = saved_locals;
   expect(")");
   return ok;
+}
+
+/// Consumes an optional `.length` suffix after a tuple-returning `__traits(...)` call.
+Node* parse_traits_length_prop(int count) {
+  if (!consume(".")) return new_node_num(0);
+  Token* prop = expect_ident();
+  if (!tok_eq(prop, "length")) error_at(prop.str, "unsupported __traits property");
+  return new_node_num(count);
+}
+
+/// Evaluates a single-type predicate `__traits(kind, T)`.
+int eval_single_type_trait(Token* kind, Type* t) {
+  if (tok_eq(kind, "isIntegral")) return is_d_integral_type(t) ? 1 : 0;
+  if (tok_eq(kind, "isFloating")) return is_d_floating_type(t) ? 1 : 0;
+  if (tok_eq(kind, "isArithmetic")) return is_numeric_scalar_type(t) ? 1 : 0;
+  if (tok_eq(kind, "isUnsigned")) return is_d_unsigned_type(t) ? 1 : 0;
+  if (tok_eq(kind, "isScalar")) {
+    bool sc = is_numeric_scalar_type(t) || t.ptr_depth > 0 ||
+              (t.fn_type_id > 0 && !is_delegate_type(t)) || is_registered_enum(t.name);
+    return sc ? 1 : 0;
+  }
+  if (tok_eq(kind, "isStaticArray")) return (!t.is_slice && t.array_dims > 0) ? 1 : 0;
+  if (tok_eq(kind, "isPOD")) return 1;
+  if (tok_eq(kind, "isZeroInit")) {
+    bool zi = !is_d_floating_type(t) && !name_in_list(t.name, "char wchar dchar");
+    return zi ? 1 : 0;
+  }
+  if (tok_eq(kind, "isDelegate")) return (is_unwrapped_callable(t) && is_delegate_type(t)) ? 1 : 0;
+  if (tok_eq(kind, "isFunction")) return (is_unwrapped_callable(t) && !is_delegate_type(t)) ? 1 : 0;
+  if (tok_eq(kind, "isCallable")) return is_unwrapped_callable(t) ? 1 : 0;
+  if (tok_eq(kind, "isEnum")) return (is_plain_type(t) && is_registered_enum(t.name)) ? 1 : 0;
+  if (tok_eq(kind, "isAssociativeArray") || tok_eq(kind, "isAbstractClass") ||
+      tok_eq(kind, "isFinalClass") || tok_eq(kind, "isNested")) {
+    return 0;
+  }
+  error_at(kind.str, "unsupported __traits query");
+  return 0;
 }
 
 /// Parses and evaluates a compile-time `__traits(kind, args...)` expression.
@@ -412,13 +442,11 @@ Node* parse_traits_expr() {
   expect("(");
   Token* kind = expect_ident();
   expect(",");
-  int res = 0;
 
-  if (kind.len == 10 && strncmp(kind.str, "getLinkage", 10) == 0) {
-    Token* sym_tok = expect_ident();
+  if (tok_eq(kind, "compiles")) return new_node_num(eval_traits_compiles());
+  if (tok_eq(kind, "getLinkage")) {
+    char* sname = dup_tok_str(expect_ident());
     expect(")");
-    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
-    memcpy(sname, sym_tok.str, sym_tok.len);
     FunctionSymbol* fs = find_fn_symbol_by_name(sname);
     const(char)* link_str = "D";
     if (fs && fs.is_extern_c) link_str = "C";
@@ -426,60 +454,26 @@ Node* parse_traits_expr() {
     snode.ident = make_synth_token(TokenKind.TK_str_literal, link_str);
     return snode;
   }
-
-  if (kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) {
-    Token* sym_tok = expect_ident();
+  if (tok_eq(kind, "getAttributes")) {
+    char* sname = dup_tok_str(expect_ident());
     expect(")");
-    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
-    memcpy(sname, sym_tok.str, sym_tok.len);
-    if (consume(".")) {
-      Token* prop = expect_ident();
-      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
-        UDAEntry* u = find_uda(sname);
-        return new_node_num(u ? u.count : 0);
-      }
-      error_at(prop.str, "unsupported getAttributes property");
-    }
-    return new_node_num(0);
+    UDAEntry* u = find_uda(sname);
+    return parse_traits_length_prop(u ? u.count : 0);
   }
-
-  if (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0) {
-    Token* sym_tok = expect_ident();
+  if (tok_eq(kind, "getFunctionAttributes")) {
+    char* sname = dup_tok_str(expect_ident());
     expect(")");
-    char* sname = cast(char*) calloc(1, sym_tok.len + 1);
-    memcpy(sname, sym_tok.str, sym_tok.len);
-    if (consume(".")) {
-      Token* prop = expect_ident();
-      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
-        const(char)*[8] attrs;
-        return new_node_num(collect_fn_attr_names(sname, &attrs[0], 8));
-      }
-      error_at(prop.str, "unsupported getFunctionAttributes property");
-    }
-    return new_node_num(0);
+    const(char)*[8] attrs;
+    return parse_traits_length_prop(collect_fn_attr_names(sname, &attrs[0], 8));
   }
-
-  if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
-      (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
+  if (tok_eq(kind, "allMembers") || tok_eq(kind, "derivedMembers")) {
     Type mt;
     parse_type(&mt);
     expect(")");
-    if (consume(".")) {
-      Token* prop = expect_ident();
-      if (prop.len == 6 && strncmp(prop.str, "length", 6) == 0) {
-        const(char)*[64] mnames;
-        return new_node_num(collect_struct_member_names(mt.name, &mnames[0], 64));
-      }
-      error_at(prop.str, "unsupported allMembers property");
-    }
-    return new_node_num(0);
+    const(char)*[64] mnames;
+    return parse_traits_length_prop(collect_struct_member_names(mt.name, &mnames[0], 64));
   }
-
-  if (kind.len == 8 && strncmp(kind.str, "compiles", 8) == 0) {
-    return new_node_num(eval_traits_compiles());
-  }
-
-  if (kind.len == 9 && strncmp(kind.str, "getMember", 9) == 0) {
+  if (tok_eq(kind, "getMember")) {
     Node* base = null;
     Type dummy_v;
     if ((is_type_start(token) || is_type_qualifier(token.str, token.len)) && !find_parse_var(token, &dummy_v)) {
@@ -491,49 +485,35 @@ Node* parse_traits_expr() {
       base = expr();
     }
     expect(",");
-    if (token.kind != TokenKind.TK_str_literal) {
-      error_at(token.str, "string literal expected in __traits(getMember, ...)");
-    }
-    Token* mem_tok = token;
-    token = token.next;
-    expect(")");
+    if (token.kind != TokenKind.TK_str_literal) error_at(token.str, "string literal expected in __traits(getMember, ...)");
     Node* mnode = new_node(NodeKind.NK_dot);
     mnode.lhs = base;
-    mnode.ident = mem_tok;
+    mnode.ident = token;
+    token = token.next;
+    expect(")");
     return mnode;
   }
-
-  if (kind.len == 9 && strncmp(kind.str, "hasMember", 9) == 0) {
+  if (tok_eq(kind, "hasMember")) {
     Type st_t;
     parse_type(&st_t);
     expect(",");
-    if (token.kind == TokenKind.TK_str_literal) {
-      if (st_t.ptr_depth == 0 && !st_t.is_slice && st_t.array_dims == 0 &&
-          struct_has_member_name(st_t.name, token.str, token.len)) {
-        res = 1;
-      }
-      token = token.next;
-    } else {
-      error_at(token.str, "string literal expected in __traits(hasMember, ...)");
-    }
+    if (token.kind != TokenKind.TK_str_literal) error_at(token.str, "string literal expected in __traits(hasMember, ...)");
+    int res = (is_plain_type(&st_t) && struct_has_member_name(st_t.name, token.str, token.len)) ? 1 : 0;
+    token = token.next;
     expect(")");
     return new_node_num(res);
   }
-
-  if (kind.len == 6 && strncmp(kind.str, "isSame", 6) == 0) {
+  if (tok_eq(kind, "isSame")) {
     Type a;
     parse_type(&a);
     expect(",");
     Type b;
     parse_type(&b);
-    if (types_equal(&a, &b)) res = 1;
     expect(")");
-    return new_node_num(res);
+    return new_node_num(types_equal(&a, &b) ? 1 : 0);
   }
-
-  if (kind.len == 10 && strncmp(kind.str, "identifier", 10) == 0) {
-    Token* sym_tok = consume_ident();
-    if (!sym_tok) error_at(token.str, "identifier expected in __traits(identifier, ...)");
+  if (tok_eq(kind, "identifier")) {
+    Token* sym_tok = expect_ident();
     expect(")");
     Node* snode = new_node(NodeKind.NK_str_literal);
     snode.ident = sym_tok;
@@ -543,42 +523,7 @@ Node* parse_traits_expr() {
   Type t;
   parse_type(&t);
   expect(")");
-
-  if (kind.len == 10 && strncmp(kind.str, "isIntegral", 10) == 0) {
-    if (is_d_integral_type(&t)) res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isFloating", 10) == 0) {
-    if (is_d_floating_type(&t)) res = 1;
-  } else if (kind.len == 12 && strncmp(kind.str, "isArithmetic", 12) == 0) {
-    if (is_d_integral_type(&t) || is_d_floating_type(&t)) res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isUnsigned", 10) == 0) {
-    if (is_d_unsigned_type(&t)) res = 1;
-  } else if (kind.len == 8 && strncmp(kind.str, "isScalar", 8) == 0) {
-    if (is_d_integral_type(&t) || is_d_floating_type(&t) || t.ptr_depth > 0 ||
-        (t.fn_type_id > 0 && !is_delegate_type(&t)) || is_registered_enum(t.name)) res = 1;
-  } else if (kind.len == 13 && strncmp(kind.str, "isStaticArray", 13) == 0) {
-    if (!t.is_slice && t.array_dims > 0) res = 1;
-  } else if (kind.len == 5 && strncmp(kind.str, "isPOD", 5) == 0) {
-    res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isZeroInit", 10) == 0) {
-    if (!is_d_floating_type(&t) && strcmp(t.name, "char") != 0 &&
-        strcmp(t.name, "wchar") != 0 && strcmp(t.name, "dchar") != 0) res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isDelegate", 10) == 0) {
-    if (is_delegate_type(&t) && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isFunction", 10) == 0) {
-    if (t.fn_type_id > 0 && !is_delegate_type(&t) && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
-  } else if (kind.len == 10 && strncmp(kind.str, "isCallable", 10) == 0) {
-    if (t.fn_type_id > 0 && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
-  } else if (kind.len == 6 && strncmp(kind.str, "isEnum", 6) == 0) {
-    if (t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0 && t.fn_type_id == 0 && is_registered_enum(t.name)) res = 1;
-  } else if ((kind.len == 18 && strncmp(kind.str, "isAssociativeArray", 18) == 0) ||
-             (kind.len == 15 && strncmp(kind.str, "isAbstractClass", 15) == 0) ||
-             (kind.len == 12 && strncmp(kind.str, "isFinalClass", 12) == 0) ||
-             (kind.len == 8 && strncmp(kind.str, "isNested", 8) == 0)) {
-    res = 0;
-  } else {
-    error_at(kind.str, "unsupported __traits query");
-  }
-  return new_node_num(res);
+  return new_node_num(eval_single_type_trait(kind, &t));
 }
 
 unittest {
@@ -638,20 +583,13 @@ bool has_top_level_comma(Token* start) {
 /// Binds a pattern identifier token to `target` as a type alias.
 void bind_is_pattern_alias(Token* id_tok, Type* target) {
   if (!id_tok) return;
-  char* name = cast(char*) calloc(1, id_tok.len + 1);
-  memcpy(name, id_tok.str, id_tok.len);
-  set_alias(name, target);
+  set_alias(dup_tok_str(id_tok), target);
 }
 
 /// Evaluates `is(T == <pattern>, <params>)` patterns (qualifier stripping, pointer, slice, static array).
 int eval_is_pattern_match(Type* lhs) {
   int res = 0;
-  int qbit = 0;
-  if (consume("const")) qbit = QUAL_CONST;
-  else if (consume("immutable")) qbit = QUAL_IMMUTABLE;
-  else if (consume("shared")) qbit = QUAL_SHARED;
-  else if (consume("inout")) qbit = QUAL_INOUT;
-
+  int qbit = consume_qualifier_bit();
   if (qbit != 0) {
     if (consume("(")) {
       Token* pat = consume_ident();
@@ -665,14 +603,12 @@ int eval_is_pattern_match(Type* lhs) {
     }
   } else if (token.kind == TokenKind.TK_identifier) {
     Token* pat = consume_ident();
-    if (consume("*")) {
-      if (lhs.ptr_depth > 0 && !lhs.is_slice && lhs.array_dims == 0) {
-        res = 1;
-        Type target = *lhs;
-        target.ptr_depth = target.ptr_depth - 1;
-        target.qualifiers = 0;
-        bind_is_pattern_alias(pat, &target);
-      }
+    if (consume("*") && lhs.ptr_depth > 0 && !lhs.is_slice && lhs.array_dims == 0) {
+      res = 1;
+      Type target = *lhs;
+      target.ptr_depth = target.ptr_depth - 1;
+      target.qualifiers = 0;
+      bind_is_pattern_alias(pat, &target);
     } else if (consume("[")) {
       if (consume("]")) {
         if (lhs.is_slice) {
@@ -690,38 +626,89 @@ int eval_is_pattern_match(Type* lhs) {
           int outer_len = lhs.array_sizes[0];
           Type elem = *lhs;
           elem.array_dims = elem.array_dims - 1;
-          for (int i = 0; i < elem.array_dims; i++) {
-            elem.array_sizes[i] = lhs.array_sizes[i + 1];
-          }
+          for (int i = 0; i < elem.array_dims; i++) elem.array_sizes[i] = lhs.array_sizes[i + 1];
           elem.qualifiers = 0;
           bind_is_pattern_alias(pat, &elem);
-          if (len_tok) {
-            char* lname = cast(char*) calloc(1, len_tok.len + 1);
-            memcpy(lname, len_tok.str, len_tok.len);
-            set_constant(lname, outer_len);
-          }
+          if (len_tok) set_constant(dup_tok_str(len_tok), outer_len);
         }
       }
     }
   }
-  int depth = 0;
-  while (token && !at_eof()) {
-    if (token.len == 1 && token.str[0] == '(') depth++;
-    else if (token.len == 1 && token.str[0] == ')') {
-      if (depth == 0) break;
-      depth--;
-    }
-    token = token.next;
-  }
+  skip_to_matching_rparen();
   return res;
 }
 
-/// Parses and evaluates a compile-time `is(...)` type expression (`is(T)`, `is(T == U)`, `is(T : U)`, `is(T == struct/union/enum/function/delegate/const/...)`, and pattern bindings).
+/// Evaluates the `==` branch of `is(T [Id] == ...)`.
+int eval_is_eq_branch(Type* lhs, Token* bind_id, bool* bound_special) {
+  if (consume("return")) {
+    FnType* ft = null;
+    if (lhs.fn_type_id > 0) ft = get_fn_type(lhs.fn_type_id);
+    if (!ft) return 0;
+    bind_is_pattern_alias(bind_id, &ft.return_type);
+    *bound_special = true;
+    return 1;
+  }
+  if (consume("struct")) {
+    StructType* st = null;
+    if (is_plain_type(lhs)) st = find_struct(lhs.name);
+    return (st && !st.is_union) ? 1 : 0;
+  }
+  if (consume("union")) {
+    StructType* st = null;
+    if (is_plain_type(lhs)) st = find_struct(lhs.name);
+    return (st && st.is_union) ? 1 : 0;
+  }
+  if (consume("enum")) {
+    EnumInfo* ei = null;
+    if (is_plain_type(lhs)) ei = find_enum(lhs.name);
+    if (!ei) return 0;
+    if (bind_id) { bind_is_pattern_alias(bind_id, &ei.base_type); *bound_special = true; }
+    return 1;
+  }
+  if (consume("delegate")) {
+    if (!is_unwrapped_callable(lhs) || !is_delegate_type(lhs)) return 0;
+    if (bind_id) {
+      FnType* dft = get_fn_type(lhs.fn_type_id);
+      if (dft) {
+        FnType fn_copy = *dft;
+        fn_copy.is_delegate = false;
+        Type fn_t;
+        init_plain_type(&fn_t, "__fnptr");
+        fn_t.fn_type_id = register_fn_type(&fn_copy);
+        bind_is_pattern_alias(bind_id, &fn_t);
+        *bound_special = true;
+      }
+    }
+    return 1;
+  }
+  if (consume("function")) {
+    if (!is_unwrapped_callable(lhs) || is_delegate_type(lhs)) return 0;
+    if (bind_id) {
+      FnType* ft = get_fn_type(lhs.fn_type_id);
+      if (ft) { register_type_seq(dup_tok_str(bind_id), &ft.param_types[0], ft.num_params); *bound_special = true; }
+    }
+    return 1;
+  }
+  if (has_top_level_comma(token)) return eval_is_pattern_match(lhs);
+  if (is_type_qualifier(token.str, token.len) && token.next && token.next.len == 1 && token.next.str[0] == ')') {
+    int qbit = consume_qualifier_bit();
+    return (lhs.qualifiers & qbit) != 0 ? 1 : 0;
+  }
+  if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+    Type rhs;
+    parse_type(&rhs);
+    return types_equal(lhs, &rhs) ? 1 : 0;
+  }
+  skip_to_matching_rparen();
+  return 0;
+}
+
+/// Parses and evaluates a compile-time `is(...)` type expression.
 Node* parse_is_expr() {
   expect("(");
   if (!is_type_start(token) && !is_type_qualifier(token.str, token.len)) {
-    token = skip_balanced_tokens(token, '(', ')');
-    while (token && !at_eof() && !consume(")")) token = token.next;
+    skip_to_matching_rparen();
+    expect(")");
     return new_node_num(0);
   }
   Type lhs;
@@ -739,101 +726,19 @@ Node* parse_is_expr() {
   int res = 0;
   bool bound_special = false;
   if (consume("==")) {
-    if (consume("return")) {
-      if (lhs.fn_type_id > 0) {
-        FnType* ft = get_fn_type(lhs.fn_type_id);
-        if (ft) {
-          res = 1;
-          bind_is_pattern_alias(bind_id, &ft.return_type);
-          bound_special = true;
-        }
-      }
-    } else if (consume("struct")) {
-      StructType* st = null;
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) st = find_struct(lhs.name);
-      if (st && !st.is_union) res = 1;
-    } else if (consume("union")) {
-      StructType* st = null;
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) st = find_struct(lhs.name);
-      if (st && st.is_union) res = 1;
-    } else if (consume("enum")) {
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) {
-        EnumInfo* ei = find_enum(lhs.name);
-        if (ei) {
-          res = 1;
-          if (bind_id) {
-            bind_is_pattern_alias(bind_id, &ei.base_type);
-            bound_special = true;
-          }
-        }
-      }
-    } else if (consume("delegate")) {
-      if (is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) {
-        res = 1;
-        if (bind_id) {
-          FnType* dft = get_fn_type(lhs.fn_type_id);
-          if (dft) {
-            FnType fn_copy = *dft;
-            fn_copy.is_delegate = false;
-            int fn_id = register_fn_type(&fn_copy);
-            Type fn_t;
-            init_plain_type(&fn_t, "__fnptr");
-            fn_t.fn_type_id = fn_id;
-            bind_is_pattern_alias(bind_id, &fn_t);
-            bound_special = true;
-          }
-        }
-      }
-    } else if (consume("function")) {
-      if (lhs.fn_type_id > 0 && !is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) {
-        res = 1;
-        if (bind_id) {
-          FnType* ft = get_fn_type(lhs.fn_type_id);
-          if (ft) {
-            char* bname = cast(char*) calloc(1, bind_id.len + 1);
-            memcpy(bname, bind_id.str, bind_id.len);
-            register_type_seq(bname, &ft.param_types[0], ft.num_params);
-            bound_special = true;
-          }
-        }
-      }
-    } else if (has_top_level_comma(token)) {
-      res = eval_is_pattern_match(&lhs);
-    } else if (is_token("const") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
-      consume("const");
-      if ((lhs.qualifiers & QUAL_CONST) != 0) res = 1;
-    } else if (is_token("immutable") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
-      consume("immutable");
-      if ((lhs.qualifiers & QUAL_IMMUTABLE) != 0) res = 1;
-    } else if (is_token("shared") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
-      consume("shared");
-      if ((lhs.qualifiers & QUAL_SHARED) != 0) res = 1;
-    } else if (is_token("inout") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
-      consume("inout");
-      if ((lhs.qualifiers & QUAL_INOUT) != 0) res = 1;
-    } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
-      Type rhs;
-      parse_type(&rhs);
-      if (types_equal(&lhs, &rhs)) res = 1;
-    } else {
-      while (token && !at_eof() && !is_token(")")) token = token.next;
-    }
+    res = eval_is_eq_branch(&lhs, bind_id, &bound_special);
   } else if (consume(":")) {
     if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
       Type rhs;
       parse_type(&rhs);
-      if (types_equal(&lhs, &rhs) || (is_numeric_scalar_type(&lhs) && is_numeric_scalar_type(&rhs))) {
-        res = 1;
-      }
+      if (types_equal(&lhs, &rhs) || (is_numeric_scalar_type(&lhs) && is_numeric_scalar_type(&rhs))) res = 1;
     } else {
-      while (token && !at_eof() && !is_token(")")) token = token.next;
+      skip_to_matching_rparen();
     }
   } else {
-    while (token && !at_eof() && !is_token(")")) token = token.next;
+    skip_to_matching_rparen();
   }
-  if (res == 1 && bind_id && !bound_special) {
-    bind_is_pattern_alias(bind_id, &lhs);
-  }
+  if (res == 1 && bind_id && !bound_special) bind_is_pattern_alias(bind_id, &lhs);
   expect(")");
   return new_node_num(res);
 }

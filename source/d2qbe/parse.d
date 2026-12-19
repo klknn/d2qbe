@@ -189,10 +189,7 @@ void parse_type(Type* out_type) {
   int outer_quals = 0;
   bool is_const_paren = false;
   while (is_type_qualifier(token.str, token.len)) {
-    if (consume("const")) outer_quals |= QUAL_CONST;
-    else if (consume("immutable")) outer_quals |= QUAL_IMMUTABLE;
-    else if (consume("shared")) outer_quals |= QUAL_SHARED;
-    else if (consume("inout")) outer_quals |= QUAL_INOUT;
+    outer_quals |= consume_qualifier_bit();
     if (consume("(")) {
       parse_type(&t);
       expect(")");
@@ -865,47 +862,45 @@ void run_static_foreach_iter(bool is_top_level, Token* iter_tokens, Token* saved
   token = saved_token;
 }
 
+/// Parses one loop variable (with optional leading type) in a `static foreach` header.
+Token* parse_static_foreach_var(bool allow_comma) {
+  if (is_type_name(token.str, token.len) || is_type_start(token)) {
+    Token* cp = token;
+    Type t;
+    parse_type(&t);
+    Token* id = consume_ident();
+    if (id && (is_token(";") || (allow_comma && is_token(",")))) return id;
+    token = cp;
+  }
+  return expect_ident();
+}
+
+/// Allocates the result block node for a statement-level `static foreach`, or returns `null` at top level.
+Node* init_static_foreach_block(bool is_top_level, NodeList** stmts_out) {
+  *stmts_out = null;
+  if (is_top_level) return null;
+  Node* block = new_empty_block();
+  *stmts_out = &block.statements;
+  return block;
+}
+
 Node* parse_static_foreach(bool is_top_level) {
   expect("static");
   expect("foreach");
   expect("(");
 
   Token* idx_tok = null;
-  Token* var_tok = null;
-  if (is_type_name(token.str, token.len) || is_type_start(token)) {
-    Token* checkpoint = token;
-    Type t;
-    parse_type(&t);
-    Token* id = consume_ident();
-    if (id && (is_token(";") || is_token(","))) {
-      var_tok = id;
-    } else {
-      token = checkpoint;
-      var_tok = expect_ident();
-    }
-  } else {
-    var_tok = expect_ident();
-  }
+  Token* var_tok = parse_static_foreach_var(true);
   if (consume(",")) {
     idx_tok = var_tok;
     consume("alias");
-    if (is_type_name(token.str, token.len) || is_type_start(token)) {
-      Token* cp2 = token;
-      Type t2;
-      parse_type(&t2);
-      Token* id2 = consume_ident();
-      if (id2 && is_token(";")) {
-        var_tok = id2;
-      } else {
-        token = cp2;
-        var_tok = expect_ident();
-      }
-    } else {
-      var_tok = expect_ident();
-    }
+    var_tok = parse_static_foreach_var(false);
   }
-
   expect(";");
+
+  NodeList* stmts = null;
+  Token* body_start = null;
+  Token* body_end = null;
 
   // Mode 1: static foreach ([i,] m; __traits(allMembers/derivedMembers/getAttributes/getFunctionAttributes, Sym))
   if (consume("__traits")) {
@@ -913,12 +908,8 @@ Node* parse_static_foreach(bool is_top_level) {
     Token* kind = expect_ident();
     expect(",");
     const(char)* target_name = null;
-    if ((kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) ||
-        (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0)) {
-      Token* sym_tok = expect_ident();
-      char* sname = cast(char*) calloc(1, sym_tok.len + 1);
-      memcpy(sname, sym_tok.str, sym_tok.len);
-      target_name = sname;
+    if (tok_eq(kind, "getAttributes") || tok_eq(kind, "getFunctionAttributes")) {
+      target_name = dup_tok_str(expect_ident());
     } else {
       Type target_t;
       parse_type(&target_t);
@@ -926,140 +917,82 @@ Node* parse_static_foreach(bool is_top_level) {
     }
     expect(")");
     expect(")");
-    Token* body_start = null;
-    Token* body_end = null;
     capture_static_foreach_body(&body_start, &body_end);
+    Node* block = init_static_foreach_block(is_top_level, &stmts);
 
-    Node* block = null;
-    NodeList* stmts = null;
-    if (!is_top_level) {
-      block = cast(Node*) calloc(1, Node.sizeof);
-      block.kind = NodeKind.NK_block;
-      stmts = &block.statements;
-    }
     const(char)*[64] mnames;
     int mcount = 0;
-    if ((kind.len == 10 && strncmp(kind.str, "allMembers", 10) == 0) ||
-        (kind.len == 14 && strncmp(kind.str, "derivedMembers", 14) == 0)) {
+    if (tok_eq(kind, "allMembers") || tok_eq(kind, "derivedMembers")) {
       mcount = collect_struct_member_names(target_name, &mnames[0], 64);
-    } else if (kind.len == 13 && strncmp(kind.str, "getAttributes", 13) == 0) {
+    } else if (tok_eq(kind, "getAttributes")) {
       UDAEntry* u = find_uda(target_name);
-      if (u) {
-        for (int ui = 0; ui < u.count; ui++) mnames[mcount++] = u.attrs[ui];
-      }
-    } else if (kind.len == 21 && strncmp(kind.str, "getFunctionAttributes", 21) == 0) {
+      if (u) { for (int ui = 0; ui < u.count; ui++) mnames[mcount++] = u.attrs[ui]; }
+    } else if (tok_eq(kind, "getFunctionAttributes")) {
       mcount = collect_fn_attr_names(target_name, &mnames[0], 64);
     }
     Token* saved_token = token;
     for (int k = 0; k < mcount; k++) {
-      Token* str_tok = cast(Token*) calloc(1, Token.sizeof);
-      str_tok.kind = TokenKind.TK_str_literal;
-      str_tok.str = cast(char*) mnames[k];
-      str_tok.len = cast(int) strlen(mnames[k]);
-      Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, str_tok);
-      run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+      Token* str_tok = make_synth_token(TokenKind.TK_str_literal, mnames[k]);
+      run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, str_tok), saved_token, &stmts);
     }
     return block;
   }
 
-  // Mode 2b: static foreach ([i,] T; AliasSeq!(...) / TypeSeq)
+  // Mode 2: static foreach ([i,] T; AliasSeq!(...) / TypeSeq)
   if (token.kind == TokenKind.TK_identifier) {
     Token* seq_cp = token;
-    Token* seq_tok = consume_ident();
-    char* seq_base = cast(char*) calloc(1, seq_tok.len + 1);
-    memcpy(seq_base, seq_tok.str, seq_tok.len);
-    char* seq_name = seq_base;
-    if (is_token("!")) {
-      seq_name = resolve_template_instantiation(seq_base);
-    }
+    char* seq_name = dup_tok_str(consume_ident());
+    if (is_token("!")) seq_name = resolve_template_instantiation(seq_name);
     TypeSeq* seq = find_type_seq(seq_name);
     if (seq && consume(")")) {
-      Token* body_start = null;
-      Token* body_end = null;
       capture_static_foreach_body(&body_start, &body_end);
-      Node* block = null;
-      NodeList* stmts = null;
-      if (!is_top_level) {
-        block = cast(Node*) calloc(1, Node.sizeof);
-        block.kind = NodeKind.NK_block;
-        stmts = &block.statements;
-      }
+      Node* block = init_static_foreach_block(is_top_level, &stmts);
       Token* saved_token = token;
       for (int k = 0; k < seq.count; k++) {
-        Token* t_toks = type_to_tokens(&seq.items[k]);
-        Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, t_toks);
-        run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+        run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, type_to_tokens(&seq.items[k])), saved_token, &stmts);
       }
       return block;
     }
     token = seq_cp;
   }
 
-  // Mode 2: static foreach ([i,] f; obj.tupleof)
+  // Mode 3: static foreach ([i,] f; obj.tupleof)
   if (token.kind == TokenKind.TK_identifier && token.next && token.next.len == 1 && token.next.str[0] == '.' &&
-      token.next.next && token.next.next.len == 7 && strncmp(token.next.next.str, "tupleof", 7) == 0) {
+      tok_eq(token.next.next, "tupleof")) {
     Token* obj_tok = consume_ident();
     expect(".");
-    consume_ident(); // tupleof
+    consume_ident();
     expect(")");
-    Token* body_start = null;
-    Token* body_end = null;
     capture_static_foreach_body(&body_start, &body_end);
-
-    Node* block = null;
-    NodeList* stmts = null;
-    if (!is_top_level) {
-      block = cast(Node*) calloc(1, Node.sizeof);
-      block.kind = NodeKind.NK_block;
-      stmts = &block.statements;
-    }
+    Node* block = init_static_foreach_block(is_top_level, &stmts);
     Type vt;
     StructType* st = null;
     if (find_parse_var(obj_tok, &vt)) st = find_struct(vt.name);
     Token* saved_token = token;
     if (st) {
       for (int k = 0; k < st.members_count; k++) {
-        Token* ot = cast(Token*) calloc(1, Token.sizeof);
-        ot.kind = TokenKind.TK_identifier;
-        ot.str = obj_tok.str;
-        ot.len = obj_tok.len;
+        Token* ot = make_synth_token(TokenKind.TK_identifier, dup_tok_str(obj_tok));
         Token* dot_t = make_synth_token(TokenKind.TK_reserved, ".");
         Token* mt = make_synth_token(TokenKind.TK_identifier, st.members[k].name);
         ot.next = dot_t;
         dot_t.next = mt;
-        Token* iter_tokens = copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, ot);
-        run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+        run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, ot), saved_token, &stmts);
       }
     }
     return block;
   }
 
-  // Mode 3: numeric range static foreach (i; start .. end)
-  Node* start_node = expr();
-  int start_val = eval_const_expr(start_node);
+  // Mode 4: numeric range static foreach (i; start .. end)
+  int start_val = eval_const_expr(expr());
   expect("..");
-  Node* end_node = expr();
-  int end_val = eval_const_expr(end_node);
+  int end_val = eval_const_expr(expr());
   expect(")");
-
-  Token* body_start = null;
-  Token* body_end = null;
   capture_static_foreach_body(&body_start, &body_end);
-
-  Node* block = null;
-  NodeList* stmts = null;
-  if (!is_top_level) {
-    block = cast(Node*) calloc(1, Node.sizeof);
-    block.kind = NodeKind.NK_block;
-    stmts = &block.statements;
-  }
-
+  Node* block = init_static_foreach_block(is_top_level, &stmts);
   Token* saved_token = token;
   for (int idx = start_val; idx < end_val; idx++) {
-    Token* iter_tokens = copy_tokens_subst_int(body_start, body_end, var_tok, idx);
-    run_static_foreach_iter(is_top_level, iter_tokens, saved_token, &stmts);
+    run_static_foreach_iter(is_top_level, copy_tokens_subst_int(body_start, body_end, var_tok, idx), saved_token, &stmts);
   }
-
   return block;
 }
 
