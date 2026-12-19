@@ -129,11 +129,14 @@ void parse_type(Type* out_type) {
   while (consume("*")) {
     t.ptr_depth++;
   }
-  if (consume("function")) {
+  if (is_token("function") || is_token("delegate")) {
+    bool is_dg = consume("delegate");
+    if (!is_dg) expect("function");
     FnType ft;
     ft.return_type = t;
     ft.num_params = 0;
     ft.is_variadic = false;
+    ft.is_delegate = is_dg;
     expect("(");
     while (!consume(")")) {
       if (consume("...")) {
@@ -142,6 +145,7 @@ void parse_type(Type* out_type) {
         break;
       }
       assert(ft.num_params < MAX_PARAM_SIZE);
+      consume("scope");
       bool is_param_ref = consume("ref");
       parse_type(&ft.param_types[ft.num_params]);
       ft.param_types[ft.num_params].is_ref = is_param_ref;
@@ -156,6 +160,7 @@ void parse_type(Type* out_type) {
     while (consume_attr()) {}
     int fn_id = register_fn_type(&ft);
     t.name = "__fnptr";
+    if (is_dg) t.name = "__delegate";
     t.ptr_depth = 0;
     t.array_dims = 0;
     t.is_slice = false;
@@ -1086,13 +1091,65 @@ Node* parse_postfix(Node* node) {
   return node;
 }
 
+/// Returns true if `start` begins a lambda literal `(params) => expr` or `(params) { stmts }`.
+bool is_lambda_start(Token* start) {
+  if (!start || start.len != 1 || start.str[0] != '(') return false;
+  Token* after = skip_balanced_tokens(start, '(', ')');
+  if (!after) return false;
+  if (after.len == 2 && strncmp(after.str, "=>", 2) == 0) return true;
+  if (after.len == 1 && after.str[0] == '{') return true;
+  return false;
+}
+
+/// Parses a lambda literal `(Params) => expr` or `(Params) { stmts }` into an `NK_lambda` node.
+Node* parse_lambda() {
+  Node* node = new_node(NodeKind.NK_lambda);
+  expect("(");
+  int n = 0;
+  while (!consume(")")) {
+    assert(n < MAX_PARAM_SIZE, "too many lambda parameters");
+    consume("scope");
+    bool is_param_ref = consume("ref");
+    parse_type(&node.params_types[n]);
+    node.params_types[n].is_ref = is_param_ref;
+    node.params[n] = expect_ident();
+    n++;
+    consume(",");
+  }
+  node.val = n;
+  if (consume("=>")) {
+    Node* ret = new_node(NodeKind.NK_return_);
+    ret.lhs = expr();
+    Node* blk = new_node(NodeKind.NK_block);
+    push_back(&blk.statements, ret);
+    node.then = blk;
+  } else {
+    node.then = stmt();
+  }
+  return node;
+}
+
+unittest {
+  reset_ast_state();
+  user_input = cast(char*) "int delegate(int) dg = (int x) => x + 1;";
+  token = tokenize(user_input);
+  Node* d = stmt();
+  assert(d != null && d.kind == NodeKind.NK_var_decl);
+  assert(is_delegate_type(&d.type));
+  assert(get_type_size(&d.type) == target_pointer_size() * 2);
+  assert(d.lhs != null && d.lhs.kind == NodeKind.NK_lambda && d.lhs.val == 1);
+  reset_ast_state();
+}
+
 /**
  * Parses a primary expression followed by any postfix operators.
  * EBNF: primary = num | "true" | "false" | "cast" "(" Type ")" unary | ident ("(" expr* ")")? | "(" expr ")" | postfix_ops
  */
 Node* primary() {
   Node* node;
-  if (consume("(")) {
+  if (is_lambda_start(token)) {
+    node = parse_lambda();
+  } else if (consume("(")) {
     node = expr();
     expect(")");
   } else if (consume("true")) {
@@ -1652,7 +1709,8 @@ bool is_decl_statement() {
     }
   }
   tok = skip_ptr_stars(tok);
-  if (tok && tok.len == 8 && strncmp(tok.str, "function", 8) == 0) {
+  if (tok && ((tok.len == 8 && strncmp(tok.str, "function", 8) == 0) ||
+              (tok.len == 8 && strncmp(tok.str, "delegate", 8) == 0))) {
     tok = skip_balanced_tokens(tok.next, '(', ')');
     while (tok && ((tok.len == 7 && strncmp(tok.str, "nothrow", 7) == 0) ||
                    (tok.len == 4 && strncmp(tok.str, "pure", 4) == 0) ||
@@ -1896,6 +1954,20 @@ Node* new_empty_block() {
 }
 
 Node* parse_scope_stmt() {
+  if (!is_token("(")) {
+    if (token.kind == TokenKind.TK_identifier && !is_type_name(token.str, token.len) &&
+        token.next && token.next.len == 1 && token.next.str[0] == '=') {
+      Token* ident = consume_ident();
+      Node* node = new_node(NodeKind.NK_var_decl);
+      node.type.name = "auto";
+      node.ident = ident;
+      expect("=");
+      node.lhs = expr();
+      expect(";");
+      return node;
+    }
+    return parse_var_decl_stmt(false);
+  }
   expect("(");
   Token* tok = consume_ident();
   if (!tok) error_at(token.str, "expected exit, success, or failure in scope(...)");
@@ -3238,6 +3310,7 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
       break;
     }
     assert(i < MAX_PARAM_SIZE);
+    consume("scope");
     bool is_param_ref = consume("ref");
     parse_type(&node.params_types[i]);
     node.params_types[i].is_ref = is_param_ref;

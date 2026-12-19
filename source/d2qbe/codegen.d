@@ -740,24 +740,327 @@ int gen_inc_dec(Node* node, bool is_inc, bool is_prefix) {
 }
 
 
-/// Emits an indirect QBE `call` through a function pointer expression.
+/// Deferred lambda descriptor flushed as a top-level QBE function after its enclosing function.
+struct DeferredLambda {
+  int id;
+  Node* lam;
+  Type ret_type;
+  const(char)*[16] cap_names;
+  Type[16] cap_types;
+  int cap_count;
+}
+
+DeferredLambda[MAX_TEMPLATES] deferred_lambdas;
+int deferred_lambdas_count = 0;
+int lambda_counter = 0;
+
+/// Returns true if `ident` is declared as a parameter of `lam`.
+bool is_lambda_param(Node* lam, const(Token)* ident) {
+  for (int i = 0; i < lam.val; i++) {
+    if (lam.params[i] && lam.params[i].len == ident.len &&
+        strncmp(lam.params[i].str, ident.str, ident.len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Returns true if `ident` is declared as a local variable inside `n`.
+bool is_declared_in_subtree(Node* n, const(Token)* ident) {
+  if (!n) return false;
+  if (n.kind == NodeKind.NK_var_decl && n.ident && n.ident.len == ident.len &&
+      strncmp(n.ident.str, ident.str, ident.len) == 0) {
+    return true;
+  }
+  if (n.kind == NodeKind.NK_block) {
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      if (is_declared_in_subtree(st.value, ident)) return true;
+    }
+  }
+  if (is_declared_in_subtree(n.lhs, ident)) return true;
+  if (is_declared_in_subtree(n.rhs, ident)) return true;
+  if (is_declared_in_subtree(n.then, ident)) return true;
+  if (is_declared_in_subtree(n.else_, ident)) return true;
+  if (is_declared_in_subtree(n.begin, ident)) return true;
+  return false;
+}
+
+/// Walks a lambda body to collect free outer local variables that must be captured by reference.
+void collect_lambda_captures(Node* n, Node* lam, DeferredLambda* dl) {
+  if (!n) return;
+  if (n.kind == NodeKind.NK_lvar && n.ident) {
+    if (!is_lambda_param(lam, n.ident) && !is_declared_in_subtree(lam.then, n.ident) && has_local(n.ident)) {
+      bool already = false;
+      for (int i = 0; i < dl.cap_count; i++) {
+        if (strlen(dl.cap_names[i]) == n.ident.len && strncmp(dl.cap_names[i], n.ident.str, n.ident.len) == 0) {
+          already = true;
+          break;
+        }
+      }
+      if (!already && dl.cap_count < 16) {
+        char* cname = cast(char*) calloc(1, n.ident.len + 1);
+        memcpy(cname, n.ident.str, n.ident.len);
+        dl.cap_names[dl.cap_count] = cname;
+        get_local_type(n.ident, &dl.cap_types[dl.cap_count]);
+        dl.cap_count++;
+      }
+    }
+    return;
+  }
+  if (n.kind == NodeKind.NK_block) {
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      collect_lambda_captures(st.value, lam, dl);
+    }
+  }
+  if (n.kind == NodeKind.NK_funcall) {
+    for (NodeList* a = &n.args; a && a.value; a = a.next) {
+      collect_lambda_captures(a.value, lam, dl);
+    }
+  }
+  collect_lambda_captures(n.lhs, lam, dl);
+  collect_lambda_captures(n.rhs, lam, dl);
+  collect_lambda_captures(n.cond, lam, dl);
+  collect_lambda_captures(n.then, lam, dl);
+  collect_lambda_captures(n.else_, lam, dl);
+  collect_lambda_captures(n.begin, lam, dl);
+  collect_lambda_captures(n.advance, lam, dl);
+}
+
+/// Copies a 2-word aggregate (`{ ptr, funcptr }` delegate or slice) in a target-aware way.
+void emit_copy_two_words(int dst_addr, int src_addr) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int w0 = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", w0, at, at, src_addr);
+  set_reg_type(w0, at);
+  printf("  store%c %%t%d, %%t%d\n", at, w0, dst_addr);
+
+  int src1 = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", src1, at, src_addr, psz);
+  set_reg_type(src1, at);
+  int w1 = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", w1, at, at, src1);
+  set_reg_type(w1, at);
+  int dst1 = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", dst1, at, dst_addr, psz);
+  set_reg_type(dst1, at);
+  printf("  store%c %%t%d, %%t%d\n", at, w1, dst1);
+}
+
+/// Initializes a 2-word delegate slot at `slot_addr` from a lambda, `&obj.method`, or delegate expr.
+void emit_delegate_into_slot(int slot_addr, Node* expr_node) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  if (expr_node.kind == NodeKind.NK_lambda) {
+    assert(deferred_lambdas_count < MAX_TEMPLATES, "deferred_lambdas overflow");
+    DeferredLambda* dl = &deferred_lambdas[deferred_lambdas_count++];
+    dl.id = ++lambda_counter;
+    dl.lam = expr_node;
+    dl.cap_count = 0;
+    Type lam_t;
+    get_expr_type(expr_node, &lam_t);
+    FnType* ft = get_fn_type(lam_t.fn_type_id);
+    if (ft) dl.ret_type = ft.return_type;
+    else dl.ret_type.name = "void";
+    collect_lambda_captures(expr_node.then, expr_node, dl);
+
+    int ctx_reg = next_reg();
+    if (dl.cap_count > 0) {
+      printf("  %%t%d =%c alloc%d %d\n", ctx_reg, at, psz, dl.cap_count * psz);
+      set_reg_type(ctx_reg, at);
+      for (int i = 0; i < dl.cap_count; i++) {
+        Token ctok;
+        ctok.str = cast(char*) dl.cap_names[i];
+        ctok.len = cast(int) strlen(dl.cap_names[i]);
+        Node* lvar_n = new_node(NodeKind.NK_lvar);
+        lvar_n.ident = &ctok;
+        int var_addr = gen_addr(lvar_n);
+        int env_slot = ctx_reg;
+        if (i > 0) {
+          env_slot = next_reg();
+          printf("  %%t%d =%c add %%t%d, %d\n", env_slot, at, ctx_reg, i * psz);
+          set_reg_type(env_slot, at);
+        }
+        printf("  store%c %%t%d, %%t%d\n", at, var_addr, env_slot);
+      }
+    } else {
+      printf("  %%t%d =%c copy 0\n", ctx_reg, at);
+      set_reg_type(ctx_reg, at);
+    }
+    printf("  store%c %%t%d, %%t%d\n", at, ctx_reg, slot_addr);
+    int fn_reg = next_reg();
+    printf("  %%t%d =%c copy $__lambda_%d\n", fn_reg, at, dl.id);
+    set_reg_type(fn_reg, at);
+    int dst1 = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", dst1, at, slot_addr, psz);
+    set_reg_type(dst1, at);
+    printf("  store%c %%t%d, %%t%d\n", at, fn_reg, dst1);
+    return;
+  }
+  FunctionSymbol* md_fs = find_member_delegate_fn(expr_node);
+  if (md_fs) {
+    Node* obj = expr_node.lhs.lhs;
+    Type obj_t;
+    get_expr_type(obj, &obj_t);
+    int ctx_reg = (obj_t.ptr_depth > 0) ? gen(obj) : gen_addr(obj);
+    printf("  store%c %%t%d, %%t%d\n", at, ctx_reg, slot_addr);
+    int fn_reg = next_reg();
+    printf("  %%t%d =%c copy $%s\n", fn_reg, at, md_fs.name);
+    set_reg_type(fn_reg, at);
+    int dst1 = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", dst1, at, slot_addr, psz);
+    set_reg_type(dst1, at);
+    printf("  store%c %%t%d, %%t%d\n", at, fn_reg, dst1);
+    return;
+  }
+  int src_addr = (expr_node.kind == NodeKind.NK_funcall || expr_node.kind == NodeKind.NK_ternary)
+      ? gen(expr_node) : gen_addr(expr_node);
+  emit_copy_two_words(slot_addr, src_addr);
+}
+
+/// Emits all deferred hoisted lambda functions queued during the enclosing function.
+void flush_deferred_lambdas() {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int idx = 0;
+  while (idx < deferred_lambdas_count) {
+    DeferredLambda dl = deferred_lambdas[idx++];
+    Node* lam = dl.lam;
+
+    // Save enclosing codegen state
+    LocalVar[MAX_LOCALS] saved_locals;
+    int saved_locals_count = locals_count;
+    for (int i = 0; i < locals_count; i++) saved_locals[i] = locals[i];
+    int saved_reg = reg_counter;
+    int saved_raii = active_raii_stack_count;
+
+    locals_count = 0;
+    reg_counter = 0;
+    active_raii_stack_count = 0;
+
+    bool is_void = dl.ret_type.ptr_depth == 0 && !dl.ret_type.is_ref &&
+                   dl.ret_type.fn_type_id == 0 && strcmp(dl.ret_type.name, "void") == 0;
+    char ret_c = qbe_type_for_type(&dl.ret_type);
+    if (is_void) {
+      printf("function $__lambda_%d(%c %%__ctx", dl.id, at);
+    } else {
+      printf("function %c $__lambda_%d(%c %%__ctx", ret_c, dl.id, at);
+    }
+    for (int i = 0; i < lam.val; i++) {
+      Type* pt = &lam.params_types[i];
+      char pc = qbe_type_for_type(pt);
+      if (pt.is_slice || is_delegate_type(pt) || (pt.ptr_depth == 0 && pt.name && find_struct(pt.name) != null)) {
+        pc = at;
+      }
+      printf(", %c %%%.*s", pc, lam.params[i].len, lam.params[i].str);
+    }
+    printf(") {\n@start\n");
+
+    // Register captured outer locals as ref locals backed by %__ctx slots
+    for (int i = 0; i < dl.cap_count; i++) {
+      Token ctok;
+      ctok.str = cast(char*) dl.cap_names[i];
+      ctok.len = cast(int) strlen(dl.cap_names[i]);
+      Type ct = dl.cap_types[i];
+      ct.is_ref = true;
+      add_local(&ctok, &ct);
+      printf("  %%%s_addr =%c alloc%d %d\n", dl.cap_names[i], at, psz, psz);
+      int slot_r = next_reg();
+      if (i == 0) {
+        printf("  %%t%d =%c load%c %%__ctx\n", slot_r, at, at);
+      } else {
+        int off_r = next_reg();
+        printf("  %%t%d =%c add %%__ctx, %d\n", off_r, at, i * psz);
+        printf("  %%t%d =%c load%c %%t%d\n", slot_r, at, at, off_r);
+      }
+      set_reg_type(slot_r, at);
+      printf("  store%c %%t%d, %%%s_addr\n", at, slot_r, dl.cap_names[i]);
+    }
+
+    // Register lambda parameters and collect inner locals
+    for (int i = 0; i < lam.val; i++) {
+      add_local(lam.params[i], &lam.params_types[i]);
+    }
+    collect_locals(lam.then);
+
+    // Allocate non-captured locals (params + inner locals)
+    for (int i = dl.cap_count; i < locals_count; i++) {
+      int sz = get_type_size(&locals[i].type);
+      int al = get_type_alignment(&locals[i].type);
+      if (locals[i].type.is_ref) { sz = psz; al = psz; }
+      if (al < 4) al = 4;
+      printf("  %%%s_addr =%c alloc%d %d\n", locals[i].name, at, al, sz);
+    }
+
+    // Store parameter values into parameter slots
+    for (int i = 0; i < lam.val; i++) {
+      const(Token)* p = lam.params[i];
+      Type t = lam.params_types[i];
+      if (t.is_ref || t.ptr_depth > 0) {
+        printf("  store%c %%%.*s, %%%.*s_addr\n", at, p.len, p.str, p.len, p.str);
+      } else if (is_delegate_type(&t) || t.is_slice) {
+        int dst_a = next_reg();
+        printf("  %%t%d =%c copy %%%.*s_addr\n", dst_a, at, p.len, p.str);
+        set_reg_type(dst_a, at);
+        int src_a = next_reg();
+        printf("  %%t%d =%c copy %%%.*s\n", src_a, at, p.len, p.str);
+        set_reg_type(src_a, at);
+        emit_copy_two_words(dst_a, src_a);
+      } else {
+        char tc = qbe_type_for_type(&t);
+        if (get_type_size(&t) == 1) printf("  storeb %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
+        else if (get_type_size(&t) == 2) printf("  storeh %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
+        else printf("  store%c %%%.*s, %%%.*s_addr\n", tc, p.len, p.str, p.len, p.str);
+      }
+    }
+
+    gen(lam.then);
+    if (!ends_with_return(lam.then)) printf("  ret\n");
+    printf("}\n");
+
+    // Restore enclosing state
+    locals_count = saved_locals_count;
+    for (int i = 0; i < locals_count; i++) locals[i] = saved_locals[i];
+    reg_counter = saved_reg;
+    active_raii_stack_count = saved_raii;
+  }
+  deferred_lambdas_count = 0;
+}
+
+/// Emits an indirect QBE `call` through a function pointer or delegate expression.
 int gen_indirect_funcall(Node* node, bool* out_handled) {
   *out_handled = false;
   if (node.type.name != null) return 0;
 
   bool is_indirect_call = false;
   int indirect_fn_reg = 0;
+  int dg_ctx_reg = 0;
   FnType* indirect_ft = null;
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
 
   if (node.lhs == null && node.ident != null && (is_local(node.ident) || is_global(node.ident))) {
     Type var_t;
     get_local_type(node.ident, &var_t);
     if (var_t.fn_type_id > 0) {
       is_indirect_call = true;
+      indirect_ft = get_fn_type(var_t.fn_type_id);
       Node* lvar_n = new_node(NodeKind.NK_lvar);
       lvar_n.ident = node.ident;
-      indirect_fn_reg = emit_load(gen_addr(lvar_n), &var_t);
-      indirect_ft = get_fn_type(var_t.fn_type_id);
+      int addr = gen_addr(lvar_n);
+      if (indirect_ft && indirect_ft.is_delegate) {
+        dg_ctx_reg = next_reg();
+        printf("  %%t%d =%c load%c %%t%d\n", dg_ctx_reg, at, at, addr);
+        set_reg_type(dg_ctx_reg, at);
+        int fn_slot = next_reg();
+        printf("  %%t%d =%c add %%t%d, %d\n", fn_slot, at, addr, psz);
+        set_reg_type(fn_slot, at);
+        indirect_fn_reg = next_reg();
+        printf("  %%t%d =%c load%c %%t%d\n", indirect_fn_reg, at, at, fn_slot);
+        set_reg_type(indirect_fn_reg, at);
+      } else {
+        indirect_fn_reg = emit_load(addr, &var_t);
+      }
     }
   } else if (node.lhs != null && node.lhs.kind == NodeKind.NK_dot && node.lhs.ident != null) {
     Type lt;
@@ -767,8 +1070,21 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
       Member* m = find_member_by_token(st, node.lhs.ident);
       if (m && m.type.fn_type_id > 0) {
         is_indirect_call = true;
-        indirect_fn_reg = gen(node.lhs);
         indirect_ft = get_fn_type(m.type.fn_type_id);
+        if (indirect_ft && indirect_ft.is_delegate) {
+          int addr = gen_addr(node.lhs);
+          dg_ctx_reg = next_reg();
+          printf("  %%t%d =%c load%c %%t%d\n", dg_ctx_reg, at, at, addr);
+          set_reg_type(dg_ctx_reg, at);
+          int fn_slot = next_reg();
+          printf("  %%t%d =%c add %%t%d, %d\n", fn_slot, at, addr, psz);
+          set_reg_type(fn_slot, at);
+          indirect_fn_reg = next_reg();
+          printf("  %%t%d =%c load%c %%t%d\n", indirect_fn_reg, at, at, fn_slot);
+          set_reg_type(indirect_fn_reg, at);
+        } else {
+          indirect_fn_reg = gen(node.lhs);
+        }
       }
     }
   } else if (node.lhs != null && node.lhs.kind != NodeKind.NK_dot) {
@@ -776,8 +1092,22 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
     get_expr_type(node.lhs, &callee_t);
     if (callee_t.fn_type_id > 0) {
       is_indirect_call = true;
-      indirect_fn_reg = gen(node.lhs);
       indirect_ft = get_fn_type(callee_t.fn_type_id);
+      if (indirect_ft && indirect_ft.is_delegate) {
+        int addr = (node.lhs.kind == NodeKind.NK_lambda || node.lhs.kind == NodeKind.NK_addr)
+            ? gen(node.lhs) : gen_addr(node.lhs);
+        dg_ctx_reg = next_reg();
+        printf("  %%t%d =%c load%c %%t%d\n", dg_ctx_reg, at, at, addr);
+        set_reg_type(dg_ctx_reg, at);
+        int fn_slot = next_reg();
+        printf("  %%t%d =%c add %%t%d, %d\n", fn_slot, at, addr, psz);
+        set_reg_type(fn_slot, at);
+        indirect_fn_reg = next_reg();
+        printf("  %%t%d =%c load%c %%t%d\n", indirect_fn_reg, at, at, fn_slot);
+        set_reg_type(indirect_fn_reg, at);
+      } else {
+        indirect_fn_reg = gen(node.lhs);
+      }
     }
   }
 
@@ -786,14 +1116,22 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
 
   int[21] iargs;
   int in_arg = 0;
+  if (indirect_ft.is_delegate) {
+    iargs[in_arg++] = dg_ctx_reg;
+  }
+  int p_idx = 0;
   for (NodeList* args = &node.args; args.value; args = args.next) {
-    if (in_arg < indirect_ft.num_params && indirect_ft.param_types[in_arg].is_ref) {
+    if (p_idx < indirect_ft.num_params && indirect_ft.param_types[p_idx].is_ref) {
       iargs[in_arg] = gen_addr(args.value);
+    } else if (p_idx < indirect_ft.num_params && is_delegate_type(&indirect_ft.param_types[p_idx])) {
+      iargs[in_arg] = (args.value.kind == NodeKind.NK_lambda || args.value.kind == NodeKind.NK_addr)
+          ? gen(args.value) : gen_addr(args.value);
     } else {
       iargs[in_arg] = gen(args.value);
     }
-    if (in_arg < indirect_ft.num_params && !indirect_ft.param_types[in_arg].is_ref && !indirect_ft.param_types[in_arg].is_slice) {
-      char expected_c = qbe_type_for_type(&indirect_ft.param_types[in_arg]);
+    if (p_idx < indirect_ft.num_params && !indirect_ft.param_types[p_idx].is_ref &&
+        !indirect_ft.param_types[p_idx].is_slice && !is_delegate_type(&indirect_ft.param_types[p_idx])) {
+      char expected_c = qbe_type_for_type(&indirect_ft.param_types[p_idx]);
       char actual_c = get_reg_type(iargs[in_arg]);
       if (expected_c == 'l' && actual_c == 'w') {
         int ext_res = next_reg();
@@ -808,6 +1146,7 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
       }
     }
     in_arg++;
+    p_idx++;
   }
   bool returns_void_i = indirect_ft.return_type.ptr_depth == 0 &&
     !indirect_ft.return_type.is_ref &&
@@ -874,6 +1213,13 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
   if (pt && pt.is_ref) {
     return gen_addr(arg_node);
   }
+  if (pt && is_delegate_type(pt)) {
+    if (arg_node.kind == NodeKind.NK_lambda || arg_node.kind == NodeKind.NK_addr ||
+        arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary) {
+      return gen(arg_node);
+    }
+    return gen_addr(arg_node);
+  }
   if (pt && (pt.is_slice || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null))) {
     if (arg_node.kind == NodeKind.NK_slice || arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary) {
       return gen(arg_node);
@@ -888,7 +1234,7 @@ void widen_funcall_args(FunctionSymbol* fs, int* args_vars, int n_arg) {
   if (!fs) return;
   for (int i = 0; i < n_arg && i < fs.num_params; ++i) {
     Type* pt = &fs.params_types[i];
-    bool is_agg = pt.is_slice || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null);
+    bool is_agg = pt.is_slice || is_delegate_type(pt) || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null);
     if (!pt.is_ref && !is_agg) {
       char expected_c = qbe_type_for_type(pt);
       char actual_c = get_reg_type(args_vars[i]);
@@ -1290,6 +1636,11 @@ int gen_slice(Node* node) {
 int gen_assign(Node* node) {
     Type lt;
     get_expr_type(node.lhs, &lt);
+    if (is_delegate_type(&lt)) {
+      int lhs_addr = gen_addr(node.lhs);
+      emit_delegate_into_slot(lhs_addr, node.rhs);
+      return lhs_addr;
+    }
     if ((lt.ptr_depth == 0 && find_struct(lt.name)) || lt.is_slice) {
       int lhs_addr = gen_addr(node.lhs);
       int rhs_addr;
@@ -1335,6 +1686,14 @@ int gen_var_decl(Node* node) {
     if (node.lhs) {
       Type t;
       get_local_type(node.ident, &t);
+      if (is_delegate_type(&t)) {
+        char at = qbe_address_type();
+        int lhs_addr = next_reg();
+        printf("  %%t%d =%c copy %%%.*s_addr\n", lhs_addr, at, node.ident.len, node.ident.str);
+        set_reg_type(lhs_addr, at);
+        emit_delegate_into_slot(lhs_addr, node.lhs);
+        return lhs_addr;
+      }
       if (t.is_ref) {
         char address_type = qbe_address_type();
         int lhs_addr = next_reg();
@@ -1697,7 +2056,7 @@ int gen_defun(Node* node) {
     for (int i = 0; node.params[i]; ++i) {
       const(Token)* p = node.params[i];
       Type t = node.params_types[i];
-      if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0) {
+      if (!is_delegate_type(&t) && (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0)) {
         printf(target_layout == TargetLayout.Wasm32 ?
             "  storew %%%.*s, %%%.*s_addr\n" :
             "  storel %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
@@ -1725,6 +2084,15 @@ int gen_defun(Node* node) {
         printf("  %%t%d =l add %%t%d, 8\n", ptr_dst, dst_addr);
         set_reg_type(ptr_dst, 'l');
         printf("  storel %%t%d, %%t%d\n", ptr_val, ptr_dst);
+      } else if (is_delegate_type(&t)) {
+        char at = qbe_address_type();
+        int dst_addr = next_reg();
+        printf("  %%t%d =%c copy %%%.*s_addr\n", dst_addr, at, p.len, p.str);
+        set_reg_type(dst_addr, at);
+        int src_addr = next_reg();
+        printf("  %%t%d =%c copy %%%.*s\n", src_addr, at, p.len, p.str);
+        set_reg_type(src_addr, at);
+        emit_copy_two_words(dst_addr, src_addr);
       } else if (t.name != null && find_struct(t.name) != null) {
         int dst_addr = next_reg();
         printf("  %%t%d =%c copy %%%.*s_addr\n", dst_addr, qbe_address_type(), p.len, p.str);
@@ -1753,6 +2121,7 @@ int gen_defun(Node* node) {
       printf("  ret\n");
     }
     printf("}\n");
+    flush_deferred_lambdas();
     for (int i = 0; i < pending_static_locals_count; ++i) {
       Node* snode = pending_static_locals[i];
       const(char)* slabel = pending_static_labels[i];
@@ -2255,7 +2624,27 @@ int gen(Node* node) {
   }
   if (node.kind == NodeKind.NK_continue_) return gen_jump_stmt(false);
   if (node.kind == NodeKind.NK_break_) return gen_jump_stmt(true);
-  if (node.kind == NodeKind.NK_addr) return gen_addr(node.lhs);
+  if (node.kind == NodeKind.NK_lambda) {
+    char at = qbe_address_type();
+    int psz = target_pointer_size();
+    int slot = next_reg();
+    printf("  %%t%d =%c alloc%d %d\n", slot, at, psz, psz * 2);
+    set_reg_type(slot, at);
+    emit_delegate_into_slot(slot, node);
+    return slot;
+  }
+  if (node.kind == NodeKind.NK_addr) {
+    if (find_member_delegate_fn(node) != null) {
+      char at = qbe_address_type();
+      int psz = target_pointer_size();
+      int slot = next_reg();
+      printf("  %%t%d =%c alloc%d %d\n", slot, at, psz, psz * 2);
+      set_reg_type(slot, at);
+      emit_delegate_into_slot(slot, node);
+      return slot;
+    }
+    return gen_addr(node.lhs);
+  }
   if (node.kind == NodeKind.NK_deref) {
     int addr = gen(node.lhs);
     Type t;

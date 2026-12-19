@@ -68,6 +68,8 @@ enum NodeKind {
   NK_do_while, // do stmt while (expr);
   NK_goto, // goto label;
   NK_label, // label:
+  NK_lambda, // (params) => expr or (params) { stmts }
+  NK_member_delegate, // &obj.method
 }
 
 struct Type {
@@ -85,6 +87,7 @@ struct FnType {
   Type[MAX_PARAM_SIZE] param_types;
   int num_params;
   bool is_variadic;
+  bool is_delegate;
 }
 
 FnType[MAX_FN_TYPES] registered_fn_types;
@@ -533,14 +536,28 @@ int target_pointer_size() {
   return target_layout == TargetLayout.Wasm32 ? 4 : 8;
 }
 
+/// Returns true if `t` is a non-pointer delegate type (`Ret delegate(Params)`).
+bool is_delegate_type(Type* t) {
+  if (!t || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id <= 0) return false;
+  FnType* ft = get_fn_type(t.fn_type_id);
+  return ft != null && ft.is_delegate;
+}
+
 /// Computes the target-aware byte size of `t` (scalars, pointers, slices, arrays, structs/unions).
 int get_type_size(Type* t) {
   if (t.is_slice) {
     return target_pointer_size() * 2;
   }
   int base_size;
-  if (t.ptr_depth > 0 || t.fn_type_id > 0) {
+  if (t.ptr_depth > 0) {
     base_size = target_pointer_size();
+  } else if (t.fn_type_id > 0) {
+    FnType* ft = get_fn_type(t.fn_type_id);
+    if (ft && ft.is_delegate) {
+      base_size = target_pointer_size() * 2;
+    } else {
+      base_size = target_pointer_size();
+    }
   } else {
     base_size = 4;
     if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) base_size = 4;

@@ -27,6 +27,13 @@ void infer_type(Node* node, Type* out_type) {
     return;
   }
   if (node.kind == NodeKind.NK_addr) {
+    FunctionSymbol* md_fs = find_member_delegate_fn(node);
+    if (md_fs) {
+      t.name = "__delegate";
+      t.fn_type_id = fn_type_from_member_delegate(md_fs);
+      *out_type = t;
+      return;
+    }
     if (node.lhs && node.lhs.kind == NodeKind.NK_lvar &&
         !has_local(node.lhs.ident) && !is_global(node.lhs.ident)) {
       FunctionSymbol* fs = find_function_by_token(node.lhs.ident);
@@ -96,6 +103,12 @@ void infer_type(Node* node, Type* out_type) {
   if (node.kind == NodeKind.NK_str_literal) {
     t.name = "char";
     t.ptr_depth = 1;
+    *out_type = t;
+    return;
+  }
+  if (node.kind == NodeKind.NK_lambda) {
+    t.name = "__delegate";
+    t.fn_type_id = get_lambda_fn_type_id(node);
     *out_type = t;
     return;
   }
@@ -272,7 +285,7 @@ bool has_range_primitive(Node* rng_lvar, const(char)* prim_name, bool allow_fiel
  * Recursively collects all local variables declared in a function AST.
  */
 void collect_locals(Node* node) {
-  if (!node) return;
+  if (!node || node.kind == NodeKind.NK_lambda) return;
   if (node.kind == NodeKind.NK_foreach) {
     collect_locals(node.lhs);
     Type agg_t;
@@ -1340,6 +1353,86 @@ unittest {
   locals_count = 0;
 }
 
+/// Returns the `FunctionSymbol` for a bound member delegate `&obj.method`, or null if `&obj.field`.
+FunctionSymbol* find_member_delegate_fn(Node* addr_node) {
+  if (!addr_node || addr_node.kind != NodeKind.NK_addr) return null;
+  Node* dot = addr_node.lhs;
+  if (!dot || dot.kind != NodeKind.NK_dot || !dot.ident) return null;
+  Type lt;
+  get_expr_type(dot.lhs, &lt);
+  if (!lt.name || lt.is_slice) return null;
+  StructType* st = find_struct(lt.name);
+  if (!st) return null;
+  if (find_member_by_token(st, dot.ident) != null) return null;
+  char[256] prefix;
+  snprintf(&prefix[0], 256, "_D_struct_%s_%.*s", lt.name, dot.ident.len, dot.ident.str);
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, &prefix[0]) == 0) {
+      if (registered_functions[i].return_type.is_ref && registered_functions[i].num_params == 1) {
+        return null;
+      }
+      return &registered_functions[i];
+    }
+  }
+  return null;
+}
+
+/// Registers a delegate `FnType` for a struct member function (stripping param 0 `this`).
+int fn_type_from_member_delegate(FunctionSymbol* fs) {
+  FnType ft;
+  ft.return_type = fs.return_type;
+  ft.num_params = 0;
+  ft.is_variadic = fs.is_variadic;
+  ft.is_delegate = true;
+  for (int i = 1; i < fs.num_params && ft.num_params < MAX_PARAM_SIZE; i++) {
+    ft.param_types[ft.num_params++] = fs.params_types[i];
+  }
+  return register_fn_type(&ft);
+}
+
+/// Finds the first `NK_return_` node inside a statement subtree, or null.
+Node* find_first_return(Node* n) {
+  if (!n) return null;
+  if (n.kind == NodeKind.NK_return_) return n;
+  if (n.kind == NodeKind.NK_block) {
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      Node* r = find_first_return(st.value);
+      if (r) return r;
+    }
+  }
+  Node* r = find_first_return(n.then);
+  if (r) return r;
+  return find_first_return(n.else_);
+}
+
+/// Infers and registers the delegate `FnType` for an `NK_lambda` node.
+int get_lambda_fn_type_id(Node* lam) {
+  FnType ft;
+  ft.num_params = lam.val;
+  ft.is_variadic = false;
+  ft.is_delegate = true;
+  for (int i = 0; i < lam.val; i++) {
+    ft.param_types[i] = lam.params_types[i];
+  }
+  ft.return_type.name = "void";
+  ft.return_type.ptr_depth = 0;
+  ft.return_type.array_dims = 0;
+  ft.return_type.is_slice = false;
+  ft.return_type.is_ref = false;
+  ft.return_type.fn_type_id = 0;
+
+  Node* ret = find_first_return(lam.then);
+  if (ret && ret.lhs) {
+    int saved_locals = locals_count;
+    for (int i = 0; i < lam.val; i++) {
+      if (lam.params[i]) add_local(lam.params[i], &lam.params_types[i]);
+    }
+    get_expr_type(ret.lhs, &ft.return_type);
+    locals_count = saved_locals;
+  }
+  return register_fn_type(&ft);
+}
+
 /// Computes the full `Type` of any expression AST node during code generation.
 void get_expr_type(Node* node, Type* out_type) {
   Type t;
@@ -1351,9 +1444,21 @@ void get_expr_type(Node* node, Type* out_type) {
   t.fn_type_id = 0;
   *out_type = t;
   if (!node || node.kind == NodeKind.NK_num) return;
+  if (node.kind == NodeKind.NK_lambda) {
+    t.name = "__delegate";
+    t.fn_type_id = get_lambda_fn_type_id(node);
+    *out_type = t;
+    return;
+  }
   if (node.kind == NodeKind.NK_str_literal) {
     t.name = "char";
     t.ptr_depth = 1;
+    *out_type = t;
+    return;
+  }
+  if (node.kind == NodeKind.NK_lambda) {
+    t.name = "__delegate";
+    t.fn_type_id = get_lambda_fn_type_id(node);
     *out_type = t;
     return;
   }
@@ -1369,6 +1474,13 @@ void get_expr_type(Node* node, Type* out_type) {
   if (node.kind == NodeKind.NK_funcall) { get_funcall_expr_type(node, out_type); return; }
   if (node.kind == NodeKind.NK_lvar) { get_local_type(node.ident, out_type); return; }
   if (node.kind == NodeKind.NK_addr) {
+    FunctionSymbol* md_fs = find_member_delegate_fn(node);
+    if (md_fs) {
+      t.name = "__delegate";
+      t.fn_type_id = fn_type_from_member_delegate(md_fs);
+      *out_type = t;
+      return;
+    }
     if (node.lhs && node.lhs.kind == NodeKind.NK_lvar &&
         !has_local(node.lhs.ident) && !is_global(node.lhs.ident)) {
       FunctionSymbol* fs = find_function_by_token(node.lhs.ident);

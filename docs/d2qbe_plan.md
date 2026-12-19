@@ -339,7 +339,7 @@ flowchart LR
 
 ---
 
-### 9.9 Delegates & Lambda Functions
+### 9.9 Delegates & Lambda Functions (Completed)
 * **Dependencies**: Phase 9.3 (`ref`), Phase 9.6 (Function Pointers).
 * **Syntax**: `int delegate(int) dg = (int x) => x + 1;`, `scope dg = (int x) { return x + captured; };`, `auto m = &obj.method;`.
 * **Audit of Current State**: `"scope"` is tokenized only for `scope(exit)`; `"delegate"` and `"=>"` are not tokenized; no closure capture or 2-word delegate ABI exists.
