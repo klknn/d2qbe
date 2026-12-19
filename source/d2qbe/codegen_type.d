@@ -726,21 +726,24 @@ FunctionSymbol* resolve_overload_by_nodes(const(char)* base_name, NodeList* args
     }
 
     int fs_num_params = fs.num_params;
+    int fs_min_params = fs.min_params;
     int start_param = 0;
     if (fs.is_member) {
       fs_num_params = fs_num_params - 1;
+      fs_min_params = fs_min_params - 1;
       start_param = 1;
     }
 
     if (fs.is_variadic) {
-      if (num_args < fs_num_params) continue;
+      if (num_args < fs_min_params) continue;
     } else {
-      if (num_args != fs_num_params) continue;
+      if (num_args < fs_min_params || num_args > fs_num_params) continue;
     }
 
-    int total_score = 0;
+    int total_score = (fs_num_params - num_args > 0) ? (fs_num_params - num_args) : 0;
     bool compatible = true;
-    for (int j = 0; j < fs_num_params; j++) {
+    int check_count = num_args < fs_num_params ? num_args : fs_num_params;
+    for (int j = 0; j < check_count; j++) {
       Type* p = &fs.params_types[start_param + j];
       Type* a = &arg_types[j];
       int param_score = 999;
@@ -1008,21 +1011,24 @@ FunctionSymbol* resolve_overload_by_types(const(char)* base_name, Type* arg_type
     }
 
     int fs_num_params = fs.num_params;
+    int fs_min_params = fs.min_params;
     int start_param = 0;
     if (fs.is_member) {
       fs_num_params = fs_num_params - 1;
+      fs_min_params = fs_min_params - 1;
       start_param = 1;
     }
 
     if (fs.is_variadic) {
-      if (num_args < fs_num_params) continue;
+      if (num_args < fs_min_params) continue;
     } else {
-      if (num_args != fs_num_params) continue;
+      if (num_args < fs_min_params || num_args > fs_num_params) continue;
     }
 
-    int total_score = 0;
+    int total_score = (fs_num_params - num_args > 0) ? (fs_num_params - num_args) : 0;
     bool compatible = true;
-    for (int j = 0; j < fs_num_params; j++) {
+    int check_count = num_args < fs_num_params ? num_args : fs_num_params;
+    for (int j = 0; j < check_count; j++) {
       bool is_lv = arg_is_lval ? arg_is_lval[j] : false;
       int s = score_type_match(&arg_types[j], &fs.params_types[start_param + j], is_lv);
       if (s == 999) {
@@ -1538,7 +1544,17 @@ void get_expr_type(Node* node, Type* out_type) {
   if (node.kind == NodeKind.NK_cast_) { *out_type = node.type; return; }
   if (node.kind == NodeKind.NK_index) { get_index_or_slice_type(node, false, out_type); return; }
   if (node.kind == NodeKind.NK_slice) { get_index_or_slice_type(node, true, out_type); return; }
-  if (node.kind == NodeKind.NK_ternary) { get_expr_type(node.then, out_type); return; }
+  if (node.kind == NodeKind.NK_ternary) {
+    get_expr_type(node.then, out_type);
+    if (node.then && node.then.kind == NodeKind.NK_num && node.then.val == 0 && node.else_) {
+      Type et;
+      get_expr_type(node.else_, &et);
+      if (et.ptr_depth > 0 || et.fn_type_id > 0 || et.is_slice || is_64bit_int_type(&et)) {
+        *out_type = et;
+      }
+    }
+    return;
+  }
   if (node.kind == NodeKind.NK_assign) { get_expr_type(node.lhs, out_type); return; }
   if (node.kind == NodeKind.NK_dot) { get_dot_expr_type(node, out_type); return; }
   if (node.kind == NodeKind.NK_add || node.kind == NodeKind.NK_sub ||

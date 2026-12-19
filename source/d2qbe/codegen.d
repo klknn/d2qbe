@@ -1371,6 +1371,12 @@ int gen_funcall_impl(Node* node, bool deref_ref_ret) {
     n_arg++;
     user_arg_idx++;
   }
+  if (candidate_fs && !candidate_fs.is_variadic) {
+    while (n_arg < candidate_fs.num_params && candidate_fs.default_args[n_arg] != null) {
+      args_vars[n_arg] = gen_funcall_arg(candidate_fs.default_args[n_arg], &candidate_fs.params_types[n_arg]);
+      n_arg++;
+    }
+  }
   assert(n_arg < 21);
 
   char* mangled_func_name = null;
@@ -1750,6 +1756,50 @@ int gen_assign(Node* node) {
 }
 
 /// Emits QBE IR for a local variable declaration, initializer, and RAII registration.
+/// Returns true if `st` or any nested struct field declares an explicit default initializer.
+bool struct_has_default_init(StructType* st) {
+  if (!st) return false;
+  for (int i = 0; i < st.members_count; i++) {
+    if (st.members[i].default_init != null) return true;
+    Type* mt = &st.members[i].type;
+    if (mt.ptr_depth == 0 && mt.array_dims == 0 && !mt.is_slice && mt.name != null) {
+      StructType* sub = find_struct(mt.name);
+      if (sub && sub != st && struct_has_default_init(sub)) return true;
+    }
+  }
+  return false;
+}
+
+/// Emits field default initializers for a local struct allocated at `base_addr`.
+void emit_struct_default_init(StructType* st, int base_addr) {
+  char at = qbe_address_type();
+  for (int i = 0; i < st.members_count; i++) {
+    Member* m = &st.members[i];
+    int m_addr = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", m_addr, at, base_addr, m.offset);
+    set_reg_type(m_addr, at);
+    if (m.default_init != null) {
+      int v = gen(m.default_init);
+      emit_store(v, m_addr, &m.type);
+    } else if (m.type.ptr_depth == 0 && m.type.array_dims == 0 && !m.type.is_slice && m.type.name != null) {
+      StructType* sub = find_struct(m.type.name);
+      if (sub && sub != st) {
+        emit_struct_default_init(sub, m_addr);
+      } else if (!sub && strcmp(m.type.name, "float") != 0 && strcmp(m.type.name, "double") != 0) {
+        int z = next_reg();
+        printf("  %%t%d =w copy 0\n", z);
+        set_reg_type(z, 'w');
+        emit_store(z, m_addr, &m.type);
+      }
+    } else if (m.type.ptr_depth > 0 && m.type.array_dims == 0) {
+      int z = next_reg();
+      printf("  %%t%d =%c copy 0\n", z, at);
+      set_reg_type(z, at);
+      emit_store(z, m_addr, &m.type);
+    }
+  }
+}
+
 int gen_var_decl(Node* node) {
     if (node.is_static) {
       return 0;
@@ -1821,6 +1871,18 @@ int gen_var_decl(Node* node) {
         int rhs = gen(node.lhs);
         emit_store(rhs, lhs_addr, &t);
         return rhs;
+      }
+    }
+    Type dt;
+    get_local_type(node.ident, &dt);
+    if (dt.ptr_depth == 0 && dt.array_dims == 0 && !dt.is_slice && dt.name != null) {
+      StructType* st = find_struct(dt.name);
+      if (st && struct_has_default_init(st)) {
+        Node lvar_node;
+        lvar_node.kind = NodeKind.NK_lvar;
+        lvar_node.ident = node.ident;
+        int lhs_addr = gen_addr(&lvar_node);
+        emit_struct_default_init(st, lhs_addr);
       }
     }
     return 0;
@@ -2379,6 +2441,12 @@ int gen_ternary(Node* node) {
       printf("@ternary_then%d\n", label_id);
       sprintf(last_label.ptr, "@ternary_then%d", label_id);
       int val_then = gen(node.then);
+      if (c == 'l' && get_reg_type(val_then) == 'w') {
+        int wr = next_reg();
+        printf("  %%t%d =l extsw %%t%d\n", wr, val_then);
+        set_reg_type(wr, 'l');
+        val_then = wr;
+      }
       char[128] then_pred;
       strcpy(then_pred.ptr, last_label.ptr);
       printf("  jmp @ternary_end%d\n", label_id);
@@ -2386,6 +2454,12 @@ int gen_ternary(Node* node) {
       printf("@ternary_else%d\n", label_id);
       sprintf(last_label.ptr, "@ternary_else%d", label_id);
       int val_else = gen(node.else_);
+      if (c == 'l' && get_reg_type(val_else) == 'w') {
+        int wr = next_reg();
+        printf("  %%t%d =l extsw %%t%d\n", wr, val_else);
+        set_reg_type(wr, 'l');
+        val_else = wr;
+      }
       char[128] else_pred;
       strcpy(else_pred.ptr, last_label.ptr);
       printf("  jmp @ternary_end%d\n", label_id);

@@ -120,6 +120,7 @@ struct Member {
   const(char)* name;
   Type type;
   int offset;
+  Node* default_init;
 }
 
 struct StructType {
@@ -545,8 +546,10 @@ struct FunctionSymbol {
   bool is_pure;
   bool is_nogc;
   int num_params;
+  int min_params;
   Type return_type;
   Type[MAX_PARAM_SIZE] params_types;
+  Node*[MAX_PARAM_SIZE] default_args;
 }
 FunctionSymbol[MAX_FUNCTIONS] registered_functions;
 int registered_functions_count = 0;
@@ -570,9 +573,11 @@ void register_function(const(char)* name, const(char)* unmangled_name, bool is_e
   registered_functions[registered_functions_count].is_pure = false;
   registered_functions[registered_functions_count].is_nogc = false;
   registered_functions[registered_functions_count].num_params = num_params;
+  registered_functions[registered_functions_count].min_params = num_params;
   registered_functions[registered_functions_count].return_type = *return_type;
   for (int j = 0; j < num_params; j++) {
     registered_functions[registered_functions_count].params_types[j] = params_types[j];
+    registered_functions[registered_functions_count].default_args[j] = null;
   }
   const(char)* ret_name = return_type.name;
   if (!ret_name) ret_name = "null";

@@ -1782,6 +1782,18 @@ Node* parse_add() {
       Node* op_call = try_lower_struct_op("opBinary", "~", node, rhs);
       if (!op_call) op_call = try_lower_struct_op("opBinaryRight", "~", rhs, node);
       if (op_call) { node = op_call; continue; }
+      if (node.kind == NodeKind.NK_str_literal && rhs.kind == NodeKind.NK_str_literal &&
+          node.ident && rhs.ident) {
+        int llen = node.ident.len;
+        int rlen = rhs.ident.len;
+        char* sbuf = cast(char*) calloc(1, llen + rlen + 1);
+        memcpy(sbuf, node.ident.str, llen);
+        memcpy(sbuf + llen, rhs.ident.str, rlen);
+        Node* folded = new_node(NodeKind.NK_str_literal);
+        folded.ident = make_synth_token(TokenKind.TK_str_literal, sbuf);
+        node = folded;
+        continue;
+      }
       node = new_node_binop(NodeKind.NK_cat, node, rhs);
     }
     else {
@@ -2911,6 +2923,10 @@ void parse_struct_or_union(bool is_union) {
     }
     if (is_ret_ref) error_at(token.str, "struct fields cannot be ref");
     
+    Node* field_default = null;
+    if (consume("=")) {
+      field_default = expr();
+    }
     expect(";");
     
     char* mem_name = cast(char*) calloc(1, mem_ident.len + 1);
@@ -2922,6 +2938,7 @@ void parse_struct_or_union(bool is_union) {
     Member m;
     m.name = mem_name;
     m.type = t;
+    m.default_init = field_default;
     if (is_union) {
       m.offset = 0;
       if (mem_size > st.size) {
@@ -3229,6 +3246,8 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   
   TupleParam[4] pending_tuples;
   int pending_tuples_count = 0;
+  Node*[MAX_PARAM_SIZE] param_defaults;
+  for (int d = 0; d < MAX_PARAM_SIZE; d++) param_defaults[d] = null;
 
   while (!consume(")")) {
     if (consume("...")) {
@@ -3272,6 +3291,9 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     node.params_types[i] = pt;
     node.params_types[i].is_ref = is_param_ref;
     node.params[i] = consume_ident();
+    if (consume("=")) {
+      param_defaults[i] = parse_ternary();
+    }
     i++;
     consume(",");
   }
@@ -3314,6 +3336,12 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     fs_reg.is_nothrow = fn_nothrow;
     fs_reg.is_pure = fn_pure;
     fs_reg.is_nogc = fn_nogc;
+    int min_p = i;
+    for (int dp = 0; dp < i; dp++) {
+      fs_reg.default_args[dp] = param_defaults[dp];
+      if (param_defaults[dp] != null && dp < min_p) min_p = dp;
+    }
+    fs_reg.min_params = min_p;
   }
 
   if (consume(";")) {

@@ -252,6 +252,29 @@ struct FlexNum {
   this(T)(T x) { v = cast(int) x; }
 }
 
+// Phase A ergonomics: default function parameters, struct field defaults, pointer ternaries, string literal ~
+int addDefault(int a, int b = 10, int c = 2) {
+  return a + b + c;
+}
+
+const(char)* pickStr(bool flag, const(char)* fallback = "none") {
+  return flag ? "yes" : fallback;
+}
+
+const(char)* pickOrNull(bool flag, const(char)* s) {
+  return flag ? s : null;
+}
+
+const(char)* nullOrPick(bool flag, const(char)* s) {
+  return flag ? null : s;
+}
+
+struct DefaultCfg {
+  int port = 8080;
+  bool verbose = false;
+  const(char)* host = "local" ~ "host";
+}
+
 struct MyTagStruct { int x; }
 union MyTagUnion { int a; float b; }
 
@@ -432,6 +455,22 @@ extern (C) int main() {
   FlexNum fn1 = FlexNum(42);
   FlexNum fn2 = FlexNum(19.9);
   assert(fn1.v == 42 && fn2.v == 19);
+
+  // Default function parameters, pointer ternaries, string literal ~, struct field defaults
+  assert(addDefault(30) == 42);
+  assert(addDefault(30, 10) == 42);
+  assert(addDefault(20, 20, 2) == 42);
+  assert(strcmp(pickStr(true), "yes") == 0);
+  assert(strcmp(pickStr(false), "none") == 0);
+  assert(strcmp(pickStr(false, "alt"), "alt") == 0);
+  assert(pickOrNull(true, "ok") != null && strcmp(pickOrNull(true, "ok"), "ok") == 0);
+  assert(pickOrNull(false, "ok") == null);
+  assert(nullOrPick(true, "ok") == null);
+  assert(nullOrPick(false, "ok") != null && strcmp(nullOrPick(false, "ok"), "ok") == 0);
+  DefaultCfg dcfg;
+  assert(dcfg.port == 8080);
+  assert(!dcfg.verbose);
+  assert(strcmp(dcfg.host, "localhost") == 0);
 
   printf("Advanced template tests passed!\n");
   return 0;
