@@ -17,6 +17,7 @@ import d2qbe.tokenize;
 Node*[MAX_ACTIVE_RAII] active_raii_stack;
 int active_raii_stack_count = 0;
 
+/// Looks up the registered `_D_struct_<Name>___dtor` destructor symbol for `type_name`.
 FunctionSymbol* find_destructor(const(char)* type_name) {
   if (!type_name) return null;
   char[256] mangled;
@@ -24,6 +25,7 @@ FunctionSymbol* find_destructor(const(char)* type_name) {
   return find_function(&mangled[0]);
 }
 
+/// Emits a QBE call to the struct destructor for a local variable `var_node`.
 void emit_destructor_call(Node* var_node) {
   Type t;
   get_local_type(var_node.ident, &t);
@@ -201,6 +203,7 @@ int gen_binop(Node* node, const char* binop) {
   return res;
 }
 
+/// Emits QBE IR for comparison operators (`<`, `<=`, `==`, `!=`) across signed, unsigned, and float types.
 int gen_comparison(Node* node, const char* op) {
   int l = gen(node.lhs);
   int r = gen(node.rhs);
@@ -331,6 +334,7 @@ int gen_comparison(Node* node, const char* op) {
 }
 
 
+/// Computes the address of an implicit `this.member` inside a struct method, or returns -1.
 int gen_addr_this_member(const(Token)* ident) {
   Type this_type;
   if (!get_local_type_silent("this", &this_type)) return -1;
@@ -348,6 +352,7 @@ int gen_addr_this_member(const(Token)* ident) {
   return res;
 }
 
+/// Computes the address register of a local, static local, global, `ref`, or function symbol.
 int gen_addr_lvar(Node* node) {
   char address_type = qbe_address_type();
   if (!has_local(node.ident) && !is_global(node.ident)) {
@@ -389,6 +394,7 @@ int gen_addr_lvar(Node* node) {
   return res;
 }
 
+/// Computes the element address register for an `arr[i]` / `slice[i]` / `ptr[i]` expression.
 int gen_addr_index(Node* node) {
   Type lt;
   get_expr_type(node.lhs, &lt);
@@ -440,6 +446,7 @@ int gen_addr_index(Node* node) {
   return add_res;
 }
 
+/// Computes the address register of a struct/union member or slice `.length`/`.ptr` field.
 int gen_addr_dot(Node* node) {
   if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
     error("sizeof property has no address");
@@ -693,6 +700,7 @@ void copy_struct_members(const(char)* struct_name, int lhs_addr_reg, int rhs_add
   }
 }
 
+/// Emits QBE IR for prefix/postfix `++` and `--` on scalars and pointers.
 int gen_inc_dec(Node* node, bool is_inc, bool is_prefix) {
   int addr = gen_addr(node.lhs);
   Type t;
@@ -732,6 +740,7 @@ int gen_inc_dec(Node* node, bool is_inc, bool is_prefix) {
 }
 
 
+/// Emits an indirect QBE `call` through a function pointer expression.
 int gen_indirect_funcall(Node* node, bool* out_handled) {
   *out_handled = false;
   if (node.type.name != null) return 0;
@@ -827,6 +836,7 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
   return res_i;
 }
 
+/// Evaluates and prepares argument 0 (`this` or UFCS receiver) for a method/UFCS call.
 int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
   if (is_member_call) {
     Type lt;
@@ -859,6 +869,7 @@ int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
   return 0;
 }
 
+/// Evaluates a single function call argument, handling `ref`, struct-by-value, and conversions.
 int gen_funcall_arg(Node* arg_node, Type* pt) {
   if (pt && pt.is_ref) {
     return gen_addr(arg_node);
@@ -872,6 +883,7 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
   return gen(arg_node);
 }
 
+/// Applies integer/float widening conversions to match the resolved callee parameter types.
 void widen_funcall_args(FunctionSymbol* fs, int* args_vars, int n_arg) {
   if (!fs) return;
   for (int i = 0; i < n_arg && i < fs.num_params; ++i) {
@@ -916,6 +928,7 @@ unittest {
   assert(get_reg_type(args[0]) == 'l');
 }
 
+/// Emits the QBE `call` instruction for a direct or variadic function invocation.
 int emit_direct_funcall(FunctionSymbol* fs, char* mangled_func_name, int mangled_func_len, int* args_vars, int n_arg, bool deref_ref_ret) {
   bool returns_void = fs && fs.return_type.ptr_depth == 0 && !fs.return_type.is_ref &&
     fs.return_type.fn_type_id == 0 &&
@@ -955,6 +968,7 @@ int emit_direct_funcall(FunctionSymbol* fs, char* mangled_func_name, int mangled
   return res;
 }
 
+/// Orchestrates function call code generation (constructors, indirect calls, methods, UFCS, free calls).
 int gen_funcall_impl(Node* node, bool deref_ref_ret) {
   bool handled_indirect = false;
   int indirect_res = gen_indirect_funcall(node, &handled_indirect);
@@ -1039,6 +1053,7 @@ int gen_funcall_impl(Node* node, bool deref_ref_ret) {
   return res;
 }
 
+/// Emits an indexed QBE loop for `foreach` / `foreach_reverse` over static arrays and slices.
 void gen_foreach_array(Node* node, Type* agg_t) {
   bool is_reverse = (node.val != 0);
   Node* arr_ref = new_node(NodeKind.NK_lvar);
@@ -1129,6 +1144,7 @@ void gen_foreach_array(Node* node, Type* agg_t) {
   printf("@forend%d\n", label_id);
 }
 
+/// Emits an InputRange / BidirectionalRange QBE loop calling `.empty`, `.front`/`.back`, `.popFront`/`.popBack`.
 void gen_foreach_range(Node* node, Type* agg_t) {
   bool is_reverse = (node.val != 0);
   const(char)* elem_prim = is_reverse ? "back" : "front";
@@ -1270,6 +1286,7 @@ int gen_slice(Node* node) {
     return tmp_slice;
 }
 
+/// Emits QBE IR for assignment (`lhs = rhs`), including struct and slice aggregate copies.
 int gen_assign(Node* node) {
     Type lt;
     get_expr_type(node.lhs, &lt);
@@ -1310,6 +1327,7 @@ int gen_assign(Node* node) {
     }
 }
 
+/// Emits QBE IR for a local variable declaration, initializer, and RAII registration.
 int gen_var_decl(Node* node) {
     if (node.is_static) {
       return 0;
@@ -1378,6 +1396,7 @@ int gen_var_decl(Node* node) {
     return 0;
 }
 
+/// Emits QBE IR for explicit `cast(T) expr` integer, float, and pointer conversions.
 int gen_cast(Node* node) {
     int lhs = gen(node.lhs);
     char tgt_char = qbe_type_for_type(&node.type);
@@ -1452,6 +1471,7 @@ int gen_cast(Node* node) {
     return res;
 }
 
+/// Emits active RAII/`scope(exit)` cleanups followed by the QBE `ret` instruction.
 int gen_return(Node* node) {
     if (node.lhs) {
       int lhs = current_fn.return_type.is_ref ? gen_addr(node.lhs) : gen(node.lhs);
@@ -1507,6 +1527,7 @@ int gen_return(Node* node) {
     }
 }
 
+/// Emits the QBE dispatch chain and body for a `switch` statement.
 int gen_switch(Node* node) {
     int label_id = next_reg();
     int cond = gen(node.lhs);
@@ -1560,6 +1581,7 @@ int gen_switch(Node* node) {
     return body_val;
 }
 
+/// Emits QBE IR for a lexical `{ ... }` block, running block-scoped RAII/`scope(exit)` cleanups on exit.
 int gen_block(Node* node) {
     int ret = 0;
     bool dead = false;
@@ -1608,6 +1630,7 @@ int gen_block(Node* node) {
     return ret;
 }
 
+/// Emits a complete QBE `function` definition, parameter prologue, local stack allocations, and epilogue.
 int gen_defun(Node* node) {
     if (node.is_decl_only) {
       return 0;
@@ -1768,6 +1791,7 @@ int gen_defun(Node* node) {
     return 0;
 }
 
+/// Emits QBE IR for `+`, including pointer arithmetic scaling.
 int gen_add(Node* node) {
     Type lt; get_expr_type(node.lhs, &lt);
     Type rt; get_expr_type(node.rhs, &rt);
@@ -1832,6 +1856,7 @@ int gen_add(Node* node) {
     return gen_binop(node, "add");
 }
 
+/// Emits QBE IR for `-`, including pointer subtraction and pointer difference.
 int gen_sub(Node* node) {
     Type lt; get_expr_type(node.lhs, &lt);
     Type rt; get_expr_type(node.rhs, &rt);
@@ -1898,6 +1923,7 @@ int gen_sub(Node* node) {
     return gen_binop(node, "sub");
 }
 
+/// Emits QBE IR for `cond ? then : else` with short-circuit evaluation.
 int gen_ternary(Node* node) {
     Type t;
     get_expr_type(node, &t);
@@ -2005,6 +2031,7 @@ int gen_ternary(Node* node) {
     return addr;
 }
 
+/// Emits QBE IR for member access, built-in properties (`.sizeof`/`.length`/`.ptr`), and paren-less UFCS.
 int gen_dot(Node* node) {
     if (node.ident.len == 6 && strncmp(node.ident.str, "sizeof", 6) == 0) {
       int res = next_reg();
@@ -2057,44 +2084,178 @@ int gen_dot(Node* node) {
     return emit_load(addr, &t);
 }
 
-int gen(Node* node) {
-  if (!node) {
+/// Emits QBE data section for a global variable declaration.
+int gen_gvar_decl(Node* node) {
+  if (node.is_extern_c) return 0;
+  int size = get_type_size(&node.type);
+  printf("data $%.*s = ", node.ident.len, node.ident.str);
+  if (!node.lhs) {
+    printf("{ z %d }\n", size);
     return 0;
   }
+  if (node.lhs.kind == NodeKind.NK_num ||
+      (node.lhs.kind == NodeKind.NK_sub && node.lhs.lhs && node.lhs.rhs &&
+       node.lhs.lhs.kind == NodeKind.NK_num && node.lhs.rhs.kind == NodeKind.NK_num)) {
+    int init_val = (node.lhs.kind == NodeKind.NK_num) ? node.lhs.val : (node.lhs.lhs.val - node.lhs.rhs.val);
+    char c = 'w';
+    if (node.type.ptr_depth > 0) c = qbe_address_type();
+    else if (is_64bit_int_type(&node.type)) c = 'l';
+    else if (size == 1) c = 'b';
+    else if (size == 2) c = 'h';
+    printf("{ %c %d }\n", c, init_val);
+  } else if (node.lhs.kind == NodeKind.NK_float_num) {
+    char c = (strcmp(node.type.name, "float") == 0) ? 's' : 'd';
+    int lit_len = node.lhs.ident.len;
+    if (lit_len > 0 && (node.lhs.ident.str[lit_len - 1] == 'f' || node.lhs.ident.str[lit_len - 1] == 'F')) {
+      lit_len--;
+    }
+    printf("{ %c %c_%.*s }\n", c, c, lit_len, node.lhs.ident.str);
+  } else {
+    printf("{ z %d }\n", size);
+  }
+  return 0;
+}
+
+/// Emits QBE IR for `if (...) ... else ...` control flow.
+int gen_if(Node* node) {
+  int cond = gen(node.cond);
+  int label_id = next_reg();
+  printf("  jnz %%t%d, @then%d, @else%d\n", cond, label_id, label_id);
+  printf("@then%d\n", label_id);
+  int then = gen(node.then);
+  if (!ends_with_return(node.then)) printf("  jmp @endif%d\n", label_id);
+  printf("@else%d\n", label_id);
+  gen(node.else_);
+  if (!ends_with_return(node.then) || !ends_with_return(node.else_)) {
+    printf("@endif%d\n", label_id);
+  }
+  return then;
+}
+
+/// Emits QBE IR for `while` or `do-while` loop statements.
+int gen_while_or_do(Node* node, bool is_do) {
+  int label_id = next_reg();
+  if (!is_do) {
+    printf("@cond%d\n", label_id);
+    int cond = gen(node.cond);
+    printf("  jnz %%t%d, @body%d, @break%d\n", cond, label_id, label_id);
+    printf("@body%d\n", label_id);
+    push_loop('w', label_id);
+    int then = gen(node.then);
+    pop_loop();
+    printf("  jmp @cond%d\n", label_id);
+    printf("@break%d\n", label_id);
+    return then;
+  }
+  printf("@dobody%d\n", label_id);
+  push_loop('d', label_id);
+  int then = gen(node.then);
+  pop_loop();
+  printf("@docond%d\n", label_id);
+  int cond = gen(node.cond);
+  printf("  jnz %%t%d, @dobody%d, @doend%d\n", cond, label_id, label_id);
+  printf("@doend%d\n", label_id);
+  return then;
+}
+
+/// Emits QBE IR for a `for` loop statement.
+int gen_for(Node* node) {
+  int label_id = next_reg();
+  gen(node.begin);
+  printf("@forcond%d\n", label_id);
+  if (node.cond) {
+    int cond = gen(node.cond);
+    printf("  jnz %%t%d, @forthen%d, @forend%d\n", cond, label_id, label_id);
+  }
+  printf("@forthen%d\n", label_id);
+  push_loop('f', label_id);
+  gen(node.then);
+  pop_loop();
+  printf("@forpost%d\n", label_id);
+  gen(node.advance);
+  printf("  jmp @forcond%d\n", label_id);
+  printf("@forend%d\n", label_id);
+  return 0;
+}
+
+/// Emits QBE IR for short-circuit `&&` (`is_and == true`) or `||` (`is_and == false`).
+int gen_logical_short_circuit(Node* node, bool is_and) {
+  const(char)* pfx = "or";
+  const(char)* sc_lbl = "or_true";
+  int sc_val = 1;
+  if (is_and) {
+    pfx = "and";
+    sc_lbl = "and_false";
+    sc_val = 0;
+  }
+
+  int addr = next_reg();
+  printf("  %%t%d =l alloc4 4\n", addr);
+  set_reg_type(addr, 'l');
+
+  int label_id = next_reg();
+  int l = gen(node.lhs);
+  if (is_and) {
+    printf("  jnz %%t%d, @%s_eval_b%d, @%s%d\n", l, pfx, label_id, sc_lbl, label_id);
+  } else {
+    printf("  jnz %%t%d, @%s%d, @%s_eval_b%d\n", l, sc_lbl, label_id, pfx, label_id);
+  }
+
+  printf("@%s_eval_b%d\n", pfx, label_id);
+  sprintf(last_label.ptr, "@%s_eval_b%d", pfx, label_id);
+  int r = gen(node.rhs);
+  int r_bool = next_reg();
+  printf("  %%t%d =w cnew %%t%d, 0\n", r_bool, r);
+  set_reg_type(r_bool, 'w');
+  printf("  storew %%t%d, %%t%d\n", r_bool, addr);
+  printf("  jmp @%s_end%d\n", pfx, label_id);
+
+  printf("@%s%d\n", sc_lbl, label_id);
+  sprintf(last_label.ptr, "@%s%d", sc_lbl, label_id);
+  int sc_reg = next_reg();
+  printf("  %%t%d =w copy %d\n", sc_reg, sc_val);
+  set_reg_type(sc_reg, 'w');
+  printf("  storew %%t%d, %%t%d\n", sc_reg, addr);
+  printf("  jmp @%s_end%d\n", pfx, label_id);
+
+  printf("@%s_end%d\n", pfx, label_id);
+  sprintf(last_label.ptr, "@%s_end%d", pfx, label_id);
+  int res = next_reg();
+  printf("  %%t%d =w loadw %%t%d\n", res, addr);
+  set_reg_type(res, 'w');
+  return res;
+}
+
+/// Emits QBE IR for `break` or `continue` jump statements.
+int gen_jump_stmt(bool is_break) {
+  if (!is_break) {
+    char type = current_continue_type();
+    int id = current_continue_id();
+    if (type == 'w') printf("  jmp @cond%d\n", id);
+    else if (type == 'f') printf("  jmp @forpost%d\n", id);
+    else if (type == 'd') printf("  jmp @docond%d\n", id);
+    return 0;
+  }
+  char type = current_break_type();
+  int id = current_break_id();
+  if (type == 'w') printf("  jmp @break%d\n", id);
+  else if (type == 'f') printf("  jmp @forend%d\n", id);
+  else if (type == 'd') printf("  jmp @doend%d\n", id);
+  else if (type == 's') printf("  jmp @switch_end%d\n", id);
+  return 0;
+}
+
+/// Main AST-to-QBE IR code generation dispatcher.
+int gen(Node* node) {
+  if (!node) return 0;
   if (node.kind == NodeKind.NK_scope_exit) {
     assert(active_raii_stack_count < MAX_ACTIVE_RAII, "active_raii_stack overflow");
     active_raii_stack[active_raii_stack_count++] = node;
     return 0;
   }
-  if (node.kind == NodeKind.NK_continue_) {
-      char type = current_continue_type();
-      int id = current_continue_id();
-      if (type == 'w') {
-        printf("  jmp @cond%d\n", id);
-      } else if (type == 'f') {
-        printf("  jmp @forpost%d\n", id);
-      } else if (type == 'd') {
-        printf("  jmp @docond%d\n", id);
-      }
-      return 0;
-    }
-  if (node.kind == NodeKind.NK_break_) {
-      char type = current_break_type();
-      int id = current_break_id();
-      if (type == 'w') {
-        printf("  jmp @break%d\n", id);
-      } else if (type == 'f') {
-        printf("  jmp @forend%d\n", id);
-      } else if (type == 'd') {
-        printf("  jmp @doend%d\n", id);
-      } else if (type == 's') {
-        printf("  jmp @switch_end%d\n", id);
-      }
-      return 0;
-    }
-    if (node.kind == NodeKind.NK_addr) {
-      return gen_addr(node.lhs);
-    }
+  if (node.kind == NodeKind.NK_continue_) return gen_jump_stmt(false);
+  if (node.kind == NodeKind.NK_break_) return gen_jump_stmt(true);
+  if (node.kind == NodeKind.NK_addr) return gen_addr(node.lhs);
   if (node.kind == NodeKind.NK_deref) {
     int addr = gen(node.lhs);
     Type t;
@@ -2102,323 +2263,125 @@ int gen(Node* node) {
     return emit_load(addr, &t);
   }
   if (node.kind == NodeKind.NK_num) {
-      int res = next_reg();
-      printf("  %%t%d =w copy %d\n", res, node.val);
-      set_reg_type(res, 'w');
-      return res;
-    }
+    int res = next_reg();
+    printf("  %%t%d =w copy %d\n", res, node.val);
+    set_reg_type(res, 'w');
+    return res;
+  }
   if (node.kind == NodeKind.NK_float_num) {
-      Type t;
-      get_expr_type(node, &t);
-      char qbe_type = (strcmp(t.name, "float") == 0) ? 's' : 'd';
-      int res = next_reg();
-      int lit_len = node.ident.len;
-      if (lit_len > 0 && (node.ident.str[lit_len - 1] == 'f' || node.ident.str[lit_len - 1] == 'F')) {
-        lit_len--;
-      }
-      printf("  %%t%d =%c copy %c_%.*s\n", res, qbe_type, qbe_type, lit_len, node.ident.str);
-      set_reg_type(res, qbe_type);
-      return res;
-    }
+    Type t;
+    get_expr_type(node, &t);
+    char qbe_type = (strcmp(t.name, "float") == 0) ? 's' : 'd';
+    int res = next_reg();
+    int lit_len = node.ident.len;
+    if (lit_len > 0 && (node.ident.str[lit_len - 1] == 'f' || node.ident.str[lit_len - 1] == 'F')) lit_len--;
+    printf("  %%t%d =%c copy %c_%.*s\n", res, qbe_type, qbe_type, lit_len, node.ident.str);
+    set_reg_type(res, qbe_type);
+    return res;
+  }
   if (node.kind == NodeKind.NK_lvar) {
-      int addr = gen_addr(node);
-      Type t;
-      get_local_type(node.ident, &t);
-      return emit_load(addr, &t);
-    }
+    int addr = gen_addr(node);
+    Type t;
+    get_local_type(node.ident, &t);
+    return emit_load(addr, &t);
+  }
   if (node.kind == NodeKind.NK_slice) return gen_slice(node);
   if (node.kind == NodeKind.NK_assign) return gen_assign(node);
   if (node.kind == NodeKind.NK_var_decl) return gen_var_decl(node);
-  if (node.kind == NodeKind.NK_gvar_decl) {
-      if (node.is_extern_c) {
-        return 0;
-      }
-      int size = get_type_size(&node.type);
-      printf("data $%.*s = ", node.ident.len, node.ident.str);
-      if (node.lhs) {
-        if (node.lhs.kind == NodeKind.NK_num ||
-            (node.lhs.kind == NodeKind.NK_sub && node.lhs.lhs && node.lhs.rhs &&
-             node.lhs.lhs.kind == NodeKind.NK_num && node.lhs.rhs.kind == NodeKind.NK_num)) {
-          int init_val = (node.lhs.kind == NodeKind.NK_num) ? node.lhs.val : (node.lhs.lhs.val - node.lhs.rhs.val);
-          char c = 'w';
-          if (node.type.ptr_depth > 0) {
-            c = qbe_address_type();
-          } else if (is_64bit_int_type(&node.type)) {
-            c = 'l';
-          } else if (size == 1) {
-            c = 'b';
-          } else if (size == 2) {
-            c = 'h';
-          }
-          printf("{ %c %d }\n", c, init_val);
-        } else if (node.lhs.kind == NodeKind.NK_float_num) {
-          char c = (strcmp(node.type.name, "float") == 0) ? 's' : 'd';
-          int lit_len = node.lhs.ident.len;
-          if (lit_len > 0 && (node.lhs.ident.str[lit_len - 1] == 'f' || node.lhs.ident.str[lit_len - 1] == 'F')) {
-            lit_len--;
-          }
-          printf("{ %c %c_%.*s }\n", c, c, lit_len, node.lhs.ident.str);
-        } else {
-          printf("{ z %d }\n", size);
-        }
-      } else {
-        printf("{ z %d }\n", size);
-      }
-      return 0;
-    }
+  if (node.kind == NodeKind.NK_gvar_decl) return gen_gvar_decl(node);
   if (node.kind == NodeKind.NK_str_literal) {
-      int idx = add_string_literal(node.ident);
-      int res = next_reg();
-      char address_type = qbe_address_type();
-      printf("  %%t%d =%c copy $str%d\n", res, address_type, idx);
-      set_reg_type(res, address_type);
-      return res;
-    }
+    int idx = add_string_literal(node.ident);
+    int res = next_reg();
+    char address_type = qbe_address_type();
+    printf("  %%t%d =%c copy $str%d\n", res, address_type, idx);
+    set_reg_type(res, address_type);
+    return res;
+  }
   if (node.kind == NodeKind.NK_cast_) return gen_cast(node);
   if (node.kind == NodeKind.NK_index) {
-      int addr = gen_addr(node);
-      Type t;
-      get_expr_type(node, &t);
-      return emit_load(addr, &t);
-    }
+    int addr = gen_addr(node);
+    Type t;
+    get_expr_type(node, &t);
+    return emit_load(addr, &t);
+  }
   if (node.kind == NodeKind.NK_assert_) {
-      int cond = gen(node.cond);
-      int label_id = next_reg();
-      printf("  jnz %%t%d, @assert_ok%d, @assert_fail%d\n", cond, label_id, label_id);
-      printf("@assert_fail%d\n", label_id);
-      printf("  call $exit(w 1)\n");
-      printf("@assert_ok%d\n", label_id);
-      return cond;
-    }
+    int cond = gen(node.cond);
+    int label_id = next_reg();
+    printf("  jnz %%t%d, @assert_ok%d, @assert_fail%d\n", cond, label_id, label_id);
+    printf("@assert_fail%d\n  call $exit(w 1)\n@assert_ok%d\n", label_id, label_id);
+    return cond;
+  }
   if (node.kind == NodeKind.NK_return_) return gen_return(node);
-  if (node.kind == NodeKind.NK_if_) {
-      int cond = gen(node.cond);
-      int label_id = next_reg();
-      printf("  jnz %%t%d, @then%d, @else%d\n", cond, label_id, label_id);
-      printf("@then%d\n", label_id);
-      int then = gen(node.then);
-      if (!ends_with_return(node.then)) {
-        printf("  jmp @endif%d\n", label_id);
-      }
-      printf("@else%d\n", label_id);
-      int else_val = gen(node.else_);
-      if (!ends_with_return(node.then) || !ends_with_return(node.else_)) {
-        printf("@endif%d\n", label_id);
-      }
-      return then;
-    }
-  if (node.kind == NodeKind.NK_while_) {
-      int label_id = next_reg();
-      printf("@cond%d\n", label_id);
-      int cond = gen(node.cond);
-      printf("  jnz %%t%d, @body%d, @break%d\n", cond, label_id, label_id);
-      printf("@body%d\n", label_id);
-      push_loop('w', label_id);
-      int then = gen(node.then);
-      pop_loop();
-      printf("  jmp @cond%d\n", label_id);
-      printf("@break%d\n", label_id);
-      return then;
-    }
-  if (node.kind == NodeKind.NK_do_while) {
-      int label_id = next_reg();
-      printf("@dobody%d\n", label_id);
-      push_loop('d', label_id);
-      int then = gen(node.then);
-      pop_loop();
-      printf("@docond%d\n", label_id);
-      int cond = gen(node.cond);
-      printf("  jnz %%t%d, @dobody%d, @doend%d\n", cond, label_id, label_id);
-      printf("@doend%d\n", label_id);
-      return then;
-    }
-  if (node.kind == NodeKind.NK_for_) {
-      int label_id = next_reg();
-      gen(node.begin);
-      printf("@forcond%d\n", label_id);
-      if (node.cond) {
-        int cond = gen(node.cond);
-        printf("  jnz %%t%d, @forthen%d, @forend%d\n", cond, label_id, label_id);
-      }
-      printf("@forthen%d\n", label_id);
-      push_loop('f', label_id);
-      gen(node.then);
-      pop_loop();
-      printf("@forpost%d\n", label_id);
-      gen(node.advance);
-      printf("  jmp @forcond%d\n", label_id);
-      printf("@forend%d\n", label_id);
-      return 0;
-    }
+  if (node.kind == NodeKind.NK_if_) return gen_if(node);
+  if (node.kind == NodeKind.NK_while_) return gen_while_or_do(node, false);
+  if (node.kind == NodeKind.NK_do_while) return gen_while_or_do(node, true);
+  if (node.kind == NodeKind.NK_for_) return gen_for(node);
   if (node.kind == NodeKind.NK_foreach) {
-      Type agg_t;
-      get_expr_type(node.lhs, &agg_t);
-      if (agg_t.is_slice || agg_t.array_dims > 0) {
-        gen_foreach_array(node, &agg_t);
-      } else {
-        gen_foreach_range(node, &agg_t);
-      }
-      return 0;
-    }
+    Type agg_t;
+    get_expr_type(node.lhs, &agg_t);
+    if (agg_t.is_slice || agg_t.array_dims > 0) gen_foreach_array(node, &agg_t);
+    else gen_foreach_range(node, &agg_t);
+    return 0;
+  }
   if (node.kind == NodeKind.NK_switch_) return gen_switch(node);
   if (node.kind == NodeKind.NK_block) return gen_block(node);
-  if (node.kind == NodeKind.NK_funcall) {
-      return gen_funcall_impl(node, true);
-    }
+  if (node.kind == NodeKind.NK_funcall) return gen_funcall_impl(node, true);
   if (node.kind == NodeKind.NK_defun) return gen_defun(node);
   if (node.kind == NodeKind.NK_add) return gen_add(node);
   if (node.kind == NodeKind.NK_sub) return gen_sub(node);
-  if (node.kind == NodeKind.NK_mul) {
-      return gen_binop(node, "mul");
-    }
-  if (node.kind == NodeKind.NK_div) {
-      return gen_binop(node, "div");
-    }
-  if (node.kind == NodeKind.NK_mod) {
-      return gen_binop(node, "rem");
-    }
-  if (node.kind == NodeKind.NK_bitwise_and) {
-      return gen_binop(node, "and");
-    }
-  if (node.kind == NodeKind.NK_bitwise_or) {
-      return gen_binop(node, "or");
-    }
-  if (node.kind == NodeKind.NK_bitwise_xor) {
-      return gen_binop(node, "xor");
-    }
-  if (node.kind == NodeKind.NK_lshift) {
-      return gen_binop(node, "shl");
-    }
-  if (node.kind == NodeKind.NK_rshift) {
-      return gen_binop(node, "sar");
-    }
-  if (node.kind == NodeKind.NK_lt_op) {
-      return gen_comparison(node, "lt");
-    }
-  if (node.kind == NodeKind.NK_le) {
-      return gen_comparison(node, "le");
-    }
-  if (node.kind == NodeKind.NK_eq) {
-      return gen_comparison(node, "eq");
-    }
-  if (node.kind == NodeKind.NK_ne) {
-      return gen_comparison(node, "ne");
-    }
-  if (node.kind == NodeKind.NK_logical_and) {
-      int addr = next_reg();
-      printf("  %%t%d =l alloc4 4\n", addr);
-      set_reg_type(addr, 'l');
-      
-      int label_id = next_reg();
-      int l = gen(node.lhs);
-      printf("  jnz %%t%d, @and_eval_b%d, @and_false%d\n", l, label_id, label_id);
-      
-      printf("@and_eval_b%d\n", label_id);
-      sprintf(last_label.ptr, "@and_eval_b%d", label_id);
-      int r = gen(node.rhs);
-      int r_bool = next_reg();
-      printf("  %%t%d =w cnew %%t%d, 0\n", r_bool, r);
-      set_reg_type(r_bool, 'w');
-      printf("  storew %%t%d, %%t%d\n", r_bool, addr);
-      printf("  jmp @and_end%d\n", label_id);
-      
-      printf("@and_false%d\n", label_id);
-      sprintf(last_label.ptr, "@and_false%d", label_id);
-      int zero = next_reg();
-      printf("  %%t%d =w copy 0\n", zero);
-      set_reg_type(zero, 'w');
-      printf("  storew %%t%d, %%t%d\n", zero, addr);
-      printf("  jmp @and_end%d\n", label_id);
-      
-      printf("@and_end%d\n", label_id);
-      sprintf(last_label.ptr, "@and_end%d", label_id);
-      int res = next_reg();
-      printf("  %%t%d =w loadw %%t%d\n", res, addr);
-      set_reg_type(res, 'w');
-      return res;
-    }
-  if (node.kind == NodeKind.NK_logical_or) {
-      int addr = next_reg();
-      printf("  %%t%d =l alloc4 4\n", addr);
-      set_reg_type(addr, 'l');
-      
-      int label_id = next_reg();
-      int l = gen(node.lhs);
-      printf("  jnz %%t%d, @or_true%d, @or_eval_b%d\n", l, label_id, label_id);
-      
-      printf("@or_eval_b%d\n", label_id);
-      sprintf(last_label.ptr, "@or_eval_b%d", label_id);
-      int r = gen(node.rhs);
-      int r_bool = next_reg();
-      printf("  %%t%d =w cnew %%t%d, 0\n", r_bool, r);
-      set_reg_type(r_bool, 'w');
-      printf("  storew %%t%d, %%t%d\n", r_bool, addr);
-      printf("  jmp @or_end%d\n", label_id);
-      
-      printf("@or_true%d\n", label_id);
-      sprintf(last_label.ptr, "@or_true%d", label_id);
-      int one = next_reg();
-      printf("  %%t%d =w copy 1\n", one);
-      set_reg_type(one, 'w');
-      printf("  storew %%t%d, %%t%d\n", one, addr);
-      printf("  jmp @or_end%d\n", label_id);
-      
-      printf("@or_end%d\n", label_id);
-      sprintf(last_label.ptr, "@or_end%d", label_id);
-      int res = next_reg();
-      printf("  %%t%d =w loadw %%t%d\n", res, addr);
-      set_reg_type(res, 'w');
-      return res;
-    }
+  if (node.kind == NodeKind.NK_mul) return gen_binop(node, "mul");
+  if (node.kind == NodeKind.NK_div) return gen_binop(node, "div");
+  if (node.kind == NodeKind.NK_mod) return gen_binop(node, "rem");
+  if (node.kind == NodeKind.NK_bitwise_and) return gen_binop(node, "and");
+  if (node.kind == NodeKind.NK_bitwise_or) return gen_binop(node, "or");
+  if (node.kind == NodeKind.NK_bitwise_xor) return gen_binop(node, "xor");
+  if (node.kind == NodeKind.NK_lshift) return gen_binop(node, "shl");
+  if (node.kind == NodeKind.NK_rshift) return gen_binop(node, "sar");
+  if (node.kind == NodeKind.NK_lt_op) return gen_comparison(node, "lt");
+  if (node.kind == NodeKind.NK_le) return gen_comparison(node, "le");
+  if (node.kind == NodeKind.NK_eq) return gen_comparison(node, "eq");
+  if (node.kind == NodeKind.NK_ne) return gen_comparison(node, "ne");
+  if (node.kind == NodeKind.NK_logical_and) return gen_logical_short_circuit(node, true);
+  if (node.kind == NodeKind.NK_logical_or) return gen_logical_short_circuit(node, false);
   if (node.kind == NodeKind.NK_ternary) return gen_ternary(node);
   if (node.kind == NodeKind.NK_logical_not) {
-      int val = gen(node.lhs);
-      int res = next_reg();
-      char c = get_reg_type(val);
-      if (c != 'w' && c != 'l') c = 'w';
-      printf("  %%t%d =w ceq%c %%t%d, 0\n", res, c, val);
-      set_reg_type(res, 'w');
-      return res;
-    }
+    int val = gen(node.lhs);
+    int res = next_reg();
+    char c = get_reg_type(val);
+    if (c != 'w' && c != 'l') c = 'w';
+    printf("  %%t%d =w ceq%c %%t%d, 0\n", res, c, val);
+    set_reg_type(res, 'w');
+    return res;
+  }
   if (node.kind == NodeKind.NK_bitwise_not) {
-      int val = gen(node.lhs);
-      int res = next_reg();
-      char c = get_reg_type(val);
-      if (c != 'w' && c != 'l') c = 'w';
-      printf("  %%t%d =%c xor %%t%d, -1\n", res, c, val);
-      set_reg_type(res, c);
-      return res;
-    }
+    int val = gen(node.lhs);
+    int res = next_reg();
+    char c = get_reg_type(val);
+    if (c != 'w' && c != 'l') c = 'w';
+    printf("  %%t%d =%c xor %%t%d, -1\n", res, c, val);
+    set_reg_type(res, c);
+    return res;
+  }
   if (node.kind == NodeKind.NK_dot) return gen_dot(node);
-  if (node.kind == NodeKind.NK_pre_inc) {
-      return gen_inc_dec(node, true, true);
-    }
-  if (node.kind == NodeKind.NK_pre_dec) {
-      return gen_inc_dec(node, false, true);
-    }
-  if (node.kind == NodeKind.NK_post_inc) {
-      return gen_inc_dec(node, true, false);
-    }
-  if (node.kind == NodeKind.NK_post_dec) {
-      return gen_inc_dec(node, false, false);
-    }
+  if (node.kind == NodeKind.NK_pre_inc) return gen_inc_dec(node, true, true);
+  if (node.kind == NodeKind.NK_pre_dec) return gen_inc_dec(node, false, true);
+  if (node.kind == NodeKind.NK_post_inc) return gen_inc_dec(node, true, false);
+  if (node.kind == NodeKind.NK_post_dec) return gen_inc_dec(node, false, false);
   if (node.kind == NodeKind.NK_case_) {
-      int sw_id = current_break_id();
-      printf("@switch%d_case_%d\n", sw_id, node.val);
-      return 0;
-    }
+    printf("@switch%d_case_%d\n", current_break_id(), node.val);
+    return 0;
+  }
   if (node.kind == NodeKind.NK_default_) {
-      int sw_id = current_break_id();
-      printf("@switch%d_default\n", sw_id);
-      return 0;
-    }
+    printf("@switch%d_default\n", current_break_id());
+    return 0;
+  }
   if (node.kind == NodeKind.NK_goto) {
-      printf("  jmp @user_lbl_%.*s\n", node.ident.len, node.ident.str);
-      return 0;
-    }
+    printf("  jmp @user_lbl_%.*s\n", node.ident.len, node.ident.str);
+    return 0;
+  }
   if (node.kind == NodeKind.NK_label) {
-      printf("@user_lbl_%.*s\n", node.ident.len, node.ident.str);
-      return 0;
-    }
+    printf("@user_lbl_%.*s\n", node.ident.len, node.ident.str);
+    return 0;
+  }
   assert(0);
 }

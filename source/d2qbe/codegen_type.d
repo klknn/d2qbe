@@ -246,6 +246,7 @@ unittest {
   locals_count = 0;
 }
 
+/// Returns true if `rng_lvar` exposes a range primitive (`empty`/`front`/`back`/`popFront`/`popBack`) via member or UFCS.
 bool has_range_primitive(Node* rng_lvar, const(char)* prim_name, bool allow_field, bool is_infer) {
   Type lt;
   if (is_infer) {
@@ -620,6 +621,7 @@ unittest {
   locals_count = 0;
 }
 
+/// Returns true if `node` denotes an addressable lvalue expression.
 bool is_lvalue_node(Node* node) {
   if (!node) return false;
   if (node.kind == NodeKind.NK_lvar) return true;
@@ -662,6 +664,7 @@ bool is_lvalue_node(Node* node) {
   return false;
 }
 
+/// Selects the best-matching function overload for `base_name` given AST argument nodes.
 FunctionSymbol* resolve_overload_by_nodes(const(char)* base_name, NodeList* args_list, int num_args) {
   Type[21] arg_types;
   bool[21] arg_is_lval;
@@ -789,6 +792,7 @@ unittest {
   locals_count = 0;
 }
 
+/// Selects the best-matching function overload for `base_name` given evaluated argument registers.
 FunctionSymbol* resolve_overload(const(char)* base_name, int* args_regs, int num_args) {
   FunctionSymbol* best_candidate = null;
   int best_score = 9999;
@@ -869,6 +873,7 @@ FunctionSymbol* resolve_overload(const(char)* base_name, int* args_regs, int num
   return best_candidate;
 }
 
+/// Scores how well an argument `Type` matches a parameter `Type` for overload resolution.
 int score_type_match(Type* arg_t, Type* param_t, bool is_lval) {
   if (param_t.is_ref) {
     if (arg_t.name && param_t.name &&
@@ -948,6 +953,7 @@ int score_type_match(Type* arg_t, Type* param_t, bool is_lval) {
   return 999;
 }
 
+/// Selects the best-matching function overload for `base_name` given explicit argument `Type`s.
 FunctionSymbol* resolve_overload_by_types(const(char)* base_name, Type* arg_types, bool* arg_is_lval, int num_args, bool allow_member, bool allow_free) {
   FunctionSymbol* best = null;
   int best_score = 99999;
@@ -994,6 +1000,7 @@ FunctionSymbol* resolve_overload_by_types(const(char)* base_name, Type* arg_type
   return best;
 }
 
+/// Resolves the target `FunctionSymbol` for an `NK_funcall` (member call, UFCS, or free function).
 FunctionSymbol* resolve_funcall_symbol(Node* node, bool is_infer, bool* out_is_member) {
   *out_is_member = false;
   if (!node || node.kind != NodeKind.NK_funcall) return null;
@@ -1122,6 +1129,7 @@ unittest {
   locals_count = 0;
 }
 
+/// Resolves a paren-less `a.prop` expression to a 0-arg member function or 1-arg UFCS function.
 FunctionSymbol* find_dot_ufcs(Node* dot_node, bool is_infer, bool* out_is_member) {
   *out_is_member = false;
   if (!dot_node || dot_node.kind != NodeKind.NK_dot || !dot_node.ident) return null;
@@ -1170,6 +1178,7 @@ bool try_get_fnptr_return_type(int fn_type_id, Type* out_type) {
   return true;
 }
 
+/// Computes the result `Type` of an `NK_funcall` expression (constructor, fnptr, member, or free call).
 void get_funcall_expr_type(Node* node, Type* out_type) {
   if (node.type.name != null) {
     *out_type = node.type;
@@ -1202,6 +1211,7 @@ void get_funcall_expr_type(Node* node, Type* out_type) {
   }
 }
 
+/// Computes the result `Type` of an `NK_index` or `NK_slice` expression.
 void get_index_or_slice_type(Node* node, bool is_slice, Type* out_type) {
   Type base;
   get_expr_type(node.lhs, &base);
@@ -1232,6 +1242,7 @@ void get_index_or_slice_type(Node* node, bool is_slice, Type* out_type) {
   *out_type = t;
 }
 
+/// Computes the result `Type` of an `NK_dot` expression (`.sizeof`, `.length`, `.ptr`, member, or UFCS).
 void get_dot_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
@@ -1276,6 +1287,7 @@ void get_dot_expr_type(Node* node, Type* out_type) {
   *out_type = t;
 }
 
+/// Computes the promoted result `Type` of a binary arithmetic or bitwise expression.
 void get_binop_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
@@ -1328,6 +1340,7 @@ unittest {
   locals_count = 0;
 }
 
+/// Computes the full `Type` of any expression AST node during code generation.
 void get_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
