@@ -138,37 +138,47 @@ void parse_type(Type* out_type) {
         expect(")");
       }
     }
-    Token* base_tok = consume_ident();
-    if (!base_tok) {
-      error_at(token.str, "type name expected");
-    }
-    char* base_name = cast(char*) calloc(1, base_tok.len + 1);
-    memcpy(base_name, base_tok.str, base_tok.len);
-    
-    char* name;
-    if (is_token("!")) {
-      name = resolve_template_instantiation(base_name);
-    } else {
-      name = base_name;
-    }
-    
-    TypeAlias* al = find_alias(name);
-    if (al) {
-      t.name = al.target_type.name;
-      t.ptr_depth = al.target_type.ptr_depth;
-      t.array_dims = al.target_type.array_dims;
-      t.is_slice = al.target_type.is_slice;
-      t.fn_type_id = al.target_type.fn_type_id;
-      t.qualifiers = al.target_type.qualifiers | outer_quals;
-      for (int i = 0; i < t.array_dims; i++) {
-        t.array_sizes[i] = al.target_type.array_sizes[i];
+    if (consume("typeof")) {
+      expect("(");
+      Node* te = expr();
+      expect(")");
+      if (!infer_expr_type(te, &t)) {
+        error_at(token.str, "cannot infer typeof(...) expression");
       }
+      t.qualifiers |= outer_quals;
     } else {
-      t.name = name;
-      t.ptr_depth = 0;
-      t.array_dims = 0;
-      t.fn_type_id = 0;
-      t.qualifiers = outer_quals;
+      Token* base_tok = consume_ident();
+      if (!base_tok) {
+        error_at(token.str, "type name expected");
+      }
+      char* base_name = cast(char*) calloc(1, base_tok.len + 1);
+      memcpy(base_name, base_tok.str, base_tok.len);
+
+      char* name;
+      if (is_token("!")) {
+        name = resolve_template_instantiation(base_name);
+      } else {
+        name = base_name;
+      }
+
+      TypeAlias* al = find_alias(name);
+      if (al) {
+        t.name = al.target_type.name;
+        t.ptr_depth = al.target_type.ptr_depth;
+        t.array_dims = al.target_type.array_dims;
+        t.is_slice = al.target_type.is_slice;
+        t.fn_type_id = al.target_type.fn_type_id;
+        t.qualifiers = al.target_type.qualifiers | outer_quals;
+        for (int i = t.array_dims - 1; i >= 0; i--) {
+          t.array_sizes[i] = al.target_type.array_sizes[i];
+        }
+      } else {
+        t.name = name;
+        t.ptr_depth = 0;
+        t.array_dims = 0;
+        t.fn_type_id = 0;
+        t.qualifiers = outer_quals;
+      }
     }
   }
   
@@ -795,7 +805,11 @@ Node* parse_type_expr() {
     parse_type(&t);
     expect(".");
     if (consume("sizeof")) return new_node_num(get_type_size(&t));
-    if (consume("init")) return new_node_num(0);
+    if (consume("init")) {
+      Node* init_n = new_node_num(0);
+      init_n.type = t;
+      return init_n;
+    }
     if (consume("alignof")) return new_node_num(get_type_alignment(&t));
     error_at(token.str, "unknown type property");
   }
@@ -892,12 +906,307 @@ bool struct_has_member_name(const(char)* struct_name, const(char)* mem_str, int 
   return false;
 }
 
+/// Initializes a plain unqualified scalar/named `Type` descriptor.
+void init_plain_type(Type* t, const(char)* name) {
+  t.name = name;
+  t.ptr_depth = 0;
+  t.array_dims = 0;
+  t.is_slice = false;
+  t.is_ref = false;
+  t.fn_type_id = 0;
+  t.qualifiers = 0;
+  for (int i = 0; i < 5; i++) t.array_sizes[i] = 0;
+}
+
+/// Returns numeric promotion rank (higher wins in `CommonType` / binary ops).
+int numeric_promo_rank(Type* t) {
+  if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0 || t.fn_type_id > 0) return -1;
+  if (strcmp(t.name, "double") == 0) return 6;
+  if (strcmp(t.name, "float") == 0) return 5;
+  if (strcmp(t.name, "ulong") == 0 || strcmp(t.name, "size_t") == 0) return 4;
+  if (strcmp(t.name, "long") == 0 || strcmp(t.name, "ptrdiff_t") == 0) return 3;
+  if (strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 2;
+  if (strcmp(t.name, "int") == 0) return 1;
+  if (is_d_integral_type(t)) return 0;
+  return -1;
+}
+
+/// Computes the common promoted type of `a` and `b` into `out_t`.
+bool promote_common_type(Type* a, Type* b, Type* out_t) {
+  if (types_equal(a, b)) {
+    *out_t = *a;
+    return true;
+  }
+  int ra = numeric_promo_rank(a);
+  int rb = numeric_promo_rank(b);
+  if (ra >= 0 && rb >= 0) {
+    if (ra == 0 && rb == 0) {
+      init_plain_type(out_t, "int");
+      return true;
+    }
+    if (ra >= rb) *out_t = *a;
+    else *out_t = *b;
+    out_t.qualifiers = 0;
+    return true;
+  }
+  *out_t = *a;
+  return true;
+}
+
+/// Looks up a struct member function's return type by struct name and method token.
+bool find_method_return_type(const(char)* struct_name, const(Token)* mem_tok, Type* out_t) {
+  if (!struct_name || !mem_tok) return false;
+  char[256] buf;
+  snprintf(&buf[0], 256, "_D_struct_%s_%.*s", struct_name, mem_tok.len, mem_tok.str);
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, &buf[0]) == 0) {
+      *out_t = registered_functions[i].return_type;
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Infers the static `Type` of an AST expression node (used by `typeof(...)` and `__traits`).
+bool infer_expr_type(Node* e, Type* out_t) {
+  if (!e || !out_t) return false;
+  if (e.kind == NodeKind.NK_num) {
+    if (e.type.name != null) {
+      *out_t = e.type;
+      return true;
+    }
+    init_plain_type(out_t, "int");
+    return true;
+  }
+  if (e.kind == NodeKind.NK_float_num) {
+    init_plain_type(out_t, "double");
+    return true;
+  }
+  if (e.kind == NodeKind.NK_str_literal) {
+    init_plain_type(out_t, "char");
+    out_t.ptr_depth = 1;
+    out_t.qualifiers = QUAL_CONST;
+    return true;
+  }
+  if (e.kind == NodeKind.NK_lvar) {
+    if (find_parse_var(e.ident, out_t)) return true;
+    int dummy_val;
+    if (lookup_constant(e.ident, &dummy_val)) {
+      init_plain_type(out_t, "int");
+      return true;
+    }
+    return false;
+  }
+  if (e.kind == NodeKind.NK_cast_) {
+    *out_t = e.type;
+    return true;
+  }
+  if (e.kind == NodeKind.NK_addr) {
+    if (!infer_expr_type(e.lhs, out_t)) return false;
+    out_t.ptr_depth = out_t.ptr_depth + 1;
+    out_t.qualifiers = 0;
+    return true;
+  }
+  if (e.kind == NodeKind.NK_deref || e.kind == NodeKind.NK_index) {
+    if (!infer_expr_type(e.lhs, out_t)) return false;
+    if (out_t.ptr_depth > 0) out_t.ptr_depth = out_t.ptr_depth - 1;
+    else if (out_t.is_slice) out_t.is_slice = false;
+    else if (out_t.array_dims > 0) {
+      out_t.array_dims = out_t.array_dims - 1;
+      for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
+    }
+    out_t.qualifiers = 0;
+    return true;
+  }
+  if (e.kind == NodeKind.NK_dot) {
+    Type base;
+    if (!infer_expr_type(e.lhs, &base)) return false;
+    if (e.ident && e.ident.len == 6 && strncmp(e.ident.str, "length", 6) == 0 && (base.is_slice || base.array_dims > 0)) {
+      init_plain_type(out_t, "size_t");
+      return true;
+    }
+    if (e.ident && e.ident.len == 3 && strncmp(e.ident.str, "ptr", 3) == 0 && (base.is_slice || base.array_dims > 0)) {
+      *out_t = base;
+      out_t.is_slice = false;
+      out_t.array_dims = 0;
+      out_t.ptr_depth = out_t.ptr_depth + 1;
+      return true;
+    }
+    StructType* st = find_struct(base.name);
+    if (st) {
+      Member* m = find_member(st, e.ident);
+      if (m) {
+        *out_t = m.type;
+        return true;
+      }
+      if (find_method_return_type(base.name, e.ident, out_t)) return true;
+    }
+    return false;
+  }
+  if (e.kind == NodeKind.NK_funcall) {
+    if (e.type.name != null) {
+      *out_t = e.type;
+      return true;
+    }
+    if (e.lhs && e.lhs.kind == NodeKind.NK_dot) {
+      Type base;
+      if (infer_expr_type(e.lhs.lhs, &base) && find_method_return_type(base.name, e.lhs.ident, out_t)) {
+        return true;
+      }
+    }
+    if (e.ident) {
+      char[256] fn_buf;
+      int flen = e.ident.len < 255 ? e.ident.len : 255;
+      memcpy(&fn_buf[0], e.ident.str, flen);
+      fn_buf[flen] = '\0';
+      for (int i = 0; i < registered_functions_count; i++) {
+        if (strcmp(registered_functions[i].unmangled_name, &fn_buf[0]) == 0 ||
+            strcmp(registered_functions[i].name, &fn_buf[0]) == 0) {
+          *out_t = registered_functions[i].return_type;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  if (e.kind == NodeKind.NK_ternary) {
+    Type t1;
+    Type t2;
+    if (!infer_expr_type(e.then, &t1) || !infer_expr_type(e.else_, &t2)) return false;
+    return promote_common_type(&t1, &t2, out_t);
+  }
+  if (e.kind == NodeKind.NK_eq || e.kind == NodeKind.NK_ne || e.kind == NodeKind.NK_lt_op ||
+      e.kind == NodeKind.NK_le || e.kind == NodeKind.NK_logical_and || e.kind == NodeKind.NK_logical_or ||
+      e.kind == NodeKind.NK_logical_not) {
+    init_plain_type(out_t, "bool");
+    return true;
+  }
+  if (e.kind == NodeKind.NK_add || e.kind == NodeKind.NK_sub || e.kind == NodeKind.NK_mul ||
+      e.kind == NodeKind.NK_div || e.kind == NodeKind.NK_mod || e.kind == NodeKind.NK_bitwise_and ||
+      e.kind == NodeKind.NK_bitwise_or || e.kind == NodeKind.NK_bitwise_xor || e.kind == NodeKind.NK_lshift ||
+      e.kind == NodeKind.NK_rshift) {
+    Type t1;
+    Type t2;
+    if (!infer_expr_type(e.lhs, &t1) || !infer_expr_type(e.rhs, &t2)) return false;
+    return promote_common_type(&t1, &t2, out_t);
+  }
+  if (e.lhs) return infer_expr_type(e.lhs, out_t);
+  return false;
+}
+
+/// Evaluates a speculative `__traits(compiles, ...)` query without aborting on errors.
+int eval_traits_compiles() {
+  int saved_locals = parse_locals_count;
+  int ok = 1;
+  if (consume("{")) {
+    while (token && !at_eof() && !consume("}")) {
+      if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+        Type vt;
+        parse_type(&vt);
+        Token* id = consume_ident();
+        if (!id) { ok = 0; break; }
+        char* vname = cast(char*) calloc(1, id.len + 1);
+        memcpy(vname, id.str, id.len);
+        register_parse_local(vname, &vt);
+        if (consume("=")) {
+          Node* rhs = expr();
+          Type rt;
+          if (!infer_expr_type(rhs, &rt)) { ok = 0; break; }
+        }
+        if (!consume(";")) { ok = 0; break; }
+      } else if (consume("auto")) {
+        Token* id = consume_ident();
+        if (!id || !consume("=")) { ok = 0; break; }
+        Node* rhs = expr();
+        Type rt;
+        if (!infer_expr_type(rhs, &rt)) { ok = 0; break; }
+        char* vname = cast(char*) calloc(1, id.len + 1);
+        memcpy(vname, id.str, id.len);
+        register_parse_local(vname, &rt);
+        if (!consume(";")) { ok = 0; break; }
+      } else {
+        Node* e = expr();
+        if (!e) { ok = 0; break; }
+        if (e.kind == NodeKind.NK_assign) {
+          Type lt;
+          Type rt;
+          if (!infer_expr_type(e.lhs, &lt) || !infer_expr_type(e.rhs, &rt)) { ok = 0; break; }
+          if ((lt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0) { ok = 0; break; }
+          if (!types_equal(&lt, &rt) && !(is_numeric_scalar_type(&lt) && is_numeric_scalar_type(&rt))) { ok = 0; break; }
+        } else {
+          Type et;
+          if (!infer_expr_type(e, &et)) { ok = 0; break; }
+        }
+        if (!consume(";")) { ok = 0; break; }
+      }
+    }
+    int depth = 0;
+    while (token && !at_eof()) {
+      if (token.len == 1 && token.str[0] == '(') depth++;
+      else if (token.len == 1 && token.str[0] == ')') {
+        if (depth == 0) break;
+        depth--;
+      }
+      token = token.next;
+    }
+  } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+    Type t;
+    parse_type(&t);
+    if (is_token(".")) {
+      consume(".");
+      Token* mem = consume_ident();
+      if (!mem) ok = 0;
+      else if (mem.len == 4 && strncmp(mem.str, "init", 4) == 0) ok = 1;
+      else if (mem.len == 6 && strncmp(mem.str, "sizeof", 6) == 0) ok = 1;
+      else if (mem.len == 7 && strncmp(mem.str, "alignof", 7) == 0) ok = 1;
+      else if (!struct_has_member_name(t.name, mem.str, mem.len)) ok = 0;
+    }
+    while (token && !at_eof() && !is_token(")")) token = token.next;
+  } else {
+    Node* e = expr();
+    Type et;
+    if (!e || !infer_expr_type(e, &et)) ok = 0;
+    while (token && !at_eof() && !is_token(")")) token = token.next;
+  }
+  parse_locals_count = saved_locals;
+  expect(")");
+  return ok;
+}
+
 /// Parses and evaluates a compile-time `__traits(kind, args...)` expression.
 Node* parse_traits_expr() {
   expect("(");
   Token* kind = expect_ident();
   expect(",");
   int res = 0;
+
+  if (kind.len == 8 && strncmp(kind.str, "compiles", 8) == 0) {
+    return new_node_num(eval_traits_compiles());
+  }
+
+  if (kind.len == 9 && strncmp(kind.str, "getMember", 9) == 0) {
+    Node* base = null;
+    Type dummy_v;
+    if ((is_type_start(token) || is_type_qualifier(token.str, token.len)) && !find_parse_var(token, &dummy_v)) {
+      Type st_t;
+      parse_type(&st_t);
+      base = new_node_num(0);
+      base.type = st_t;
+    } else {
+      base = expr();
+    }
+    expect(",");
+    if (token.kind != TokenKind.TK_str_literal) {
+      error_at(token.str, "string literal expected in __traits(getMember, ...)");
+    }
+    Token* mem_tok = token;
+    token = token.next;
+    expect(")");
+    Node* mnode = new_node(NodeKind.NK_dot);
+    mnode.lhs = base;
+    mnode.ident = mem_tok;
+    return mnode;
+  }
 
   if (kind.len == 9 && strncmp(kind.str, "hasMember", 9) == 0) {
     Type st_t;
@@ -1079,12 +1388,23 @@ int eval_is_pattern_match(Type* lhs) {
           bind_is_pattern_alias(pat, &elem);
         }
       } else {
+        Token* len_tok = consume_ident();
+        consume("]");
         if (!lhs.is_slice && lhs.array_dims > 0) {
           res = 1;
+          int outer_len = lhs.array_sizes[0];
           Type elem = *lhs;
           elem.array_dims = elem.array_dims - 1;
+          for (int i = 0; i < elem.array_dims; i++) {
+            elem.array_sizes[i] = lhs.array_sizes[i + 1];
+          }
           elem.qualifiers = 0;
           bind_is_pattern_alias(pat, &elem);
+          if (len_tok) {
+            char* lname = cast(char*) calloc(1, len_tok.len + 1);
+            memcpy(lname, len_tok.str, len_tok.len);
+            set_constant(lname, outer_len);
+          }
         }
       }
     }
@@ -1142,7 +1462,16 @@ Node* parse_is_expr() {
       if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) st = find_struct(lhs.name);
       if (st && st.is_union) res = 1;
     } else if (consume("enum")) {
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0 && is_registered_enum(lhs.name)) res = 1;
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) {
+        EnumInfo* ei = find_enum(lhs.name);
+        if (ei) {
+          res = 1;
+          if (bind_id) {
+            bind_is_pattern_alias(bind_id, &ei.base_type);
+            bound_special = true;
+          }
+        }
+      }
     } else if (consume("delegate")) {
       if (is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
     } else if (consume("function")) {
@@ -1904,13 +2233,17 @@ bool is_decl_statement() {
   }
   if (!has_type_name) {
     if (!tok || !is_type_start(tok)) return false;
-    tok = tok.next;
-    if (tok && tok.len == 1 && tok.str[0] == '!') {
+    if (tok.len == 6 && strncmp(tok.str, "typeof", 6) == 0 && tok.next && tok.next.len == 1 && tok.next.str[0] == '(') {
+      tok = skip_balanced_tokens(tok.next, '(', ')');
+    } else {
       tok = tok.next;
-      if (tok && tok.len == 1 && tok.str[0] == '(') {
-        tok = skip_balanced_tokens(tok, '(', ')');
-      } else if (tok) {
-        tok = skip_ptr_stars(tok.next);
+      if (tok && tok.len == 1 && tok.str[0] == '!') {
+        tok = tok.next;
+        if (tok && tok.len == 1 && tok.str[0] == '(') {
+          tok = skip_balanced_tokens(tok, '(', ')');
+        } else if (tok) {
+          tok = skip_ptr_stars(tok.next);
+        }
       }
     }
   }
@@ -2210,6 +2543,18 @@ Node* parse_var_decl_stmt(bool is_static_local) {
     node.lhs = expr();
   }
   expect(";");
+  char* vname = cast(char*) calloc(1, ident.len + 1);
+  memcpy(vname, ident.str, ident.len);
+  if (strcmp(node.type.name, "auto") == 0 && node.lhs != null) {
+    Type inf_t;
+    if (infer_expr_type(node.lhs, &inf_t)) {
+      register_parse_local(vname, &inf_t);
+    } else {
+      register_parse_local(vname, &node.type);
+    }
+  } else {
+    register_parse_local(vname, &node.type);
+  }
   return node;
 }
 
@@ -2866,6 +3211,7 @@ TemplateSymbol* find_template(const(char)* name) {
 
 bool is_type_start(Token* tok) {
   if (!tok) return false;
+  if (tok.len == 6 && strncmp(tok.str, "typeof", 6) == 0) return true;
   if (is_type_name(tok.str, tok.len)) return true;
   Token* next = tok.next;
   if (next && next.len == 1 && next.str[0] == '!') {
@@ -3024,7 +3370,7 @@ Token* type_to_tokens(Type* t) {
     curr.next = p;
     curr = p;
   }
-  for (int i = 0; i < t.array_dims; i++) {
+  for (int i = t.array_dims - 1; i >= 0; i--) {
     Token* ob = make_synth_token(TokenKind.TK_reserved, "[");
     curr.next = ob;
     curr = ob;
@@ -3500,8 +3846,16 @@ void parse_enum() {
   
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
+  bool has_base = false;
+  Type base_t;
+  if (consume(":")) {
+    parse_type(&base_t);
+    has_base = true;
+  }
   register_type(name);
-  register_enum(name);
+  Type* base_ptr = null;
+  if (has_base) base_ptr = &base_t;
+  register_enum(name, base_ptr);
   
   expect("{");
   int next_val = 0;
@@ -3612,6 +3966,14 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   if (consume(";")) {
     node.is_decl_only = true;
   } else {
+    reset_parse_locals();
+    for (int p = 0; p < i; p++) {
+      if (node.params[p]) {
+        char* pname = cast(char*) calloc(1, node.params[p].len + 1);
+        memcpy(pname, node.params[p].str, node.params[p].len);
+        register_parse_local(pname, &node.params_types[p]);
+      }
+    }
     node.then = stmt();
     node.is_decl_only = false;
   }

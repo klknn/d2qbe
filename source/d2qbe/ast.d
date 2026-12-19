@@ -133,23 +133,115 @@ struct StructType {
 StructType[MAX_STRUCTS] registered_structs;
 int registered_structs_count = 0;
 
-const(char)*[MAX_STRUCTS] registered_enums;
+struct EnumInfo {
+  const(char)* name;
+  Type base_type;
+}
+
+EnumInfo[MAX_STRUCTS] registered_enums;
 int registered_enums_count = 0;
 
-/// Registers a named enum type so `is(T == enum)` can identify it.
-void register_enum(const(char)* name) {
+/// Registers a named enum type and its underlying base type (default `int`).
+void register_enum(const(char)* name, Type* base_type) {
   for (int i = 0; i < registered_enums_count; i++) {
-    if (strcmp(registered_enums[i], name) == 0) return;
+    if (strcmp(registered_enums[i].name, name) == 0) {
+      if (base_type) registered_enums[i].base_type = *base_type;
+      return;
+    }
   }
   assert(registered_enums_count < MAX_STRUCTS, "registered_enums overflow");
-  registered_enums[registered_enums_count++] = name;
+  registered_enums[registered_enums_count].name = name;
+  if (base_type) {
+    registered_enums[registered_enums_count].base_type = *base_type;
+  } else {
+    Type def_t;
+    def_t.name = "int";
+    def_t.ptr_depth = 0;
+    def_t.array_dims = 0;
+    def_t.is_slice = false;
+    def_t.is_ref = false;
+    def_t.fn_type_id = 0;
+    def_t.qualifiers = 0;
+    registered_enums[registered_enums_count].base_type = def_t;
+  }
+  registered_enums_count++;
+}
+
+/// Finds a registered named enum descriptor, or returns `null`.
+EnumInfo* find_enum(const(char)* name) {
+  if (!name) return null;
+  for (int i = 0; i < registered_enums_count; i++) {
+    if (strcmp(registered_enums[i].name, name) == 0) return &registered_enums[i];
+  }
+  return null;
 }
 
 /// Returns true if `name` is a registered named enum type.
 bool is_registered_enum(const(char)* name) {
-  if (!name) return false;
-  for (int i = 0; i < registered_enums_count; i++) {
-    if (strcmp(registered_enums[i], name) == 0) return true;
+  return find_enum(name) != null;
+}
+
+struct ParseVar {
+  const(char)* name;
+  Type type;
+}
+
+ParseVar[256] parse_locals;
+int parse_locals_count = 0;
+ParseVar[256] parse_globals;
+int parse_globals_count = 0;
+
+/// Clears parser-tracked local variable types (called at each function entry).
+void reset_parse_locals() {
+  parse_locals_count = 0;
+}
+
+/// Records a local variable's type during parsing (for `typeof(x)` and `__traits(compiles, ...)`).
+void register_parse_local(const(char)* name, Type* t) {
+  if (!name || !t) return;
+  for (int i = 0; i < parse_locals_count; i++) {
+    if (strcmp(parse_locals[i].name, name) == 0) {
+      parse_locals[i].type = *t;
+      return;
+    }
+  }
+  if (parse_locals_count < 256) {
+    parse_locals[parse_locals_count].name = name;
+    parse_locals[parse_locals_count].type = *t;
+    parse_locals_count++;
+  }
+}
+
+/// Records a global variable's type during parsing.
+void register_parse_global(const(char)* name, Type* t) {
+  if (!name || !t) return;
+  for (int i = 0; i < parse_globals_count; i++) {
+    if (strcmp(parse_globals[i].name, name) == 0) {
+      parse_globals[i].type = *t;
+      return;
+    }
+  }
+  if (parse_globals_count < 256) {
+    parse_globals[parse_globals_count].name = name;
+    parse_globals[parse_globals_count].type = *t;
+    parse_globals_count++;
+  }
+}
+
+/// Looks up a parser-tracked local or global variable type by token.
+bool find_parse_var(const(Token)* ident, Type* out_t) {
+  if (!ident || !out_t) return false;
+  for (int i = parse_locals_count - 1; i >= 0; i--) {
+    if (strlen(parse_locals[i].name) == ident.len && strncmp(parse_locals[i].name, ident.str, ident.len) == 0) {
+      *out_t = parse_locals[i].type;
+      return true;
+    }
+  }
+  for (int i = parse_globals_count - 1; i >= 0; i--) {
+    if (strlen(parse_globals[i].name) == ident.len && strncmp(parse_globals[i].name, ident.str, ident.len) == 0) {
+      *out_t = parse_globals[i].type;
+      return true;
+    }
   }
   return false;
 }
@@ -402,6 +494,17 @@ void add_constant(const(char)* name, int val) {
   constants[constants_count].name = name;
   constants[constants_count].val = val;
   constants_count++;
+}
+
+/// Updates an existing compile-time constant or adds a new one if absent.
+void set_constant(const(char)* name, int val) {
+  for (int i = 0; i < constants_count; i++) {
+    if (strcmp(constants[i].name, name) == 0) {
+      constants[i].val = val;
+      return;
+    }
+  }
+  add_constant(name, val);
 }
 
 /**
@@ -718,6 +821,8 @@ void reset_ast_state() {
   init_types();
   registered_structs_count = 0;
   registered_enums_count = 0;
+  parse_locals_count = 0;
+  parse_globals_count = 0;
   registered_functions_count = 0;
   registered_templates_count = 0;
   registered_aliases_count = 0;

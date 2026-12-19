@@ -69,12 +69,80 @@ template ReturnType(T) {
   else alias ReturnType = void;
 }
 
+template OriginalType(T) {
+  static if (is(T Base == enum)) alias OriginalType = Base;
+  else alias OriginalType = T;
+}
+
+template StaticArrayLen(T) {
+  static if (is(T == U[N], U, size_t N)) enum int StaticArrayLen = N;
+  else enum int StaticArrayLen = -1;
+}
+
+template CommonType(T, U) {
+  alias CommonType = typeof(true ? T.init : U.init);
+}
+
+template Unsigned(T) {
+  static if (is(T == byte)) alias Unsigned = ubyte;
+  else static if (is(T == short)) alias Unsigned = ushort;
+  else static if (is(T == int)) alias Unsigned = uint;
+  else static if (is(T == long)) alias Unsigned = ulong;
+  else alias Unsigned = T;
+}
+
+template Signed(T) {
+  static if (is(T == ubyte)) alias Signed = byte;
+  else static if (is(T == ushort)) alias Signed = short;
+  else static if (is(T == uint)) alias Signed = int;
+  else static if (is(T == ulong)) alias Signed = long;
+  else alias Signed = T;
+}
+
+template Largest(T, U) {
+  static if (T.sizeof >= U.sizeof) alias Largest = T;
+  else alias Largest = U;
+}
+
+enum bool isNarrowString(T) =
+  is(Unqual!(ElementType!T) == char) || is(Unqual!(ElementType!T) == wchar);
+
+enum bool isSomeString(T) =
+  isNarrowString!T || is(Unqual!(ElementType!T) == dchar);
+
+enum bool isAssignable(Lhs, Rhs) = __traits(compiles, {
+  Lhs l;
+  Rhs r;
+  l = r;
+});
+
+enum bool isInputRange(R) = __traits(compiles, {
+  R r;
+  bool e = r.empty;
+  r.popFront();
+  auto f = r.front;
+});
+
 alias ConstOf(T) = const(T);
 
 enum Color {
   Red = 1,
   Green = 2,
   Blue = 3,
+}
+
+enum ByteFlag : ubyte {
+  None = 0,
+  Read = 1,
+  Write = 2,
+}
+
+struct CounterRange {
+  int cur;
+  int end;
+  bool empty() { return cur >= end; }
+  int front() { return cur; }
+  void popFront() { cur = cur + 1; }
 }
 
 struct SamplePoint {
@@ -200,6 +268,47 @@ static assert(!__traits(isSame, int*, double*));
 static assert(__traits(isPOD, SamplePoint));
 static assert(!__traits(isAssociativeArray, int));
 
+// OriginalType / enum base type
+static assert(is(OriginalType!Color == int));
+static assert(is(OriginalType!ByteFlag == ubyte));
+static assert(is(OriginalType!double == double));
+
+// StaticArrayLen (N binding in is(T == U[N], U, size_t N))
+static assert(StaticArrayLen!(int[7]) == 7);
+static assert(StaticArrayLen!(double[3][4]) == 4);
+static assert(StaticArrayLen!(int[]) == -1);
+
+// typeof, CommonType, Unsigned, Signed, Largest
+static assert(is(typeof(1 + 2) == int));
+static assert(is(typeof(1 + 2.5) == double));
+static assert(is(typeof(SamplePoint.init.x) == int));
+static assert(is(typeof(SamplePoint.init.sum()) == int));
+static assert(is(typeof(__traits(getMember, SamplePoint, "y")) == int));
+static assert(is(CommonType!(int, double) == double));
+static assert(is(CommonType!(int, long) == long));
+static assert(is(Unsigned!int == uint));
+static assert(is(Unsigned!long == ulong));
+static assert(is(Signed!uint == int));
+static assert(is(Signed!ubyte == byte));
+static assert(is(Largest!(int, long) == long));
+static assert(is(Largest!(double, float) == double));
+
+// String traits
+static assert(isNarrowString!(char[]));
+static assert(isNarrowString!(wchar[]));
+static assert(!isNarrowString!(dchar[]));
+static assert(isSomeString!(dchar[]));
+static assert(!isSomeString!(int[]));
+
+// __traits(compiles, ...) — isAssignable & isInputRange
+static assert(isAssignable!(int, int));
+static assert(isAssignable!(double, int));
+static assert(!isAssignable!(const int, int));
+static assert(!isAssignable!(SamplePoint, int));
+static assert(isInputRange!CounterRange);
+static assert(!isInputRange!SamplePoint);
+static assert(!isInputRange!int);
+
 int classify(T)() if (isIntegral!T) { return 1; }
 int classify(T)() if (isFloatingPoint!T) { return 2; }
 int classify(T)() if (isPointer!T) { return 3; }
@@ -227,6 +336,15 @@ extern (C) int main() {
 
   const(char)* sym_name = __traits(identifier, SamplePoint);
   assert(strcmp(sym_name, "SamplePoint") == 0);
+
+  SamplePoint sp;
+  sp.x = 12;
+  sp.y = 30;
+  assert(__traits(getMember, sp, "x") == 12);
+  assert(__traits(getMember, sp, "y") == 30);
+
+  typeof(sp.x) xcopy = sp.x + 1;
+  assert(xcopy == 13);
 
   printf("std.traits (-betterC) tests passed!\n");
   return 0;
