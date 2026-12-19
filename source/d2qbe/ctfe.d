@@ -938,6 +938,16 @@ bool ctfe_call_defun(Node* fn, CtfeFrame* caller_frame, NodeList* arg_nodes,
   return ok;
 }
 
+/// Attempts to evaluate `node` at compile time, storing the full `CtfeValue` in `out_val`.
+bool ctfe_try_eval_value(Node* node, CtfeValue* out_val) {
+  ctfe_steps = 0;
+  ctfe_failed = false;
+  ctfe_error_msg[0] = 0;
+  ctfe_make_int(0, out_val);
+  bool ok = ctfe_eval_expr(null, node, out_val);
+  return ok && !ctfe_failed;
+}
+
 /// Evaluates `node` at compile time to a null-terminated string (used by `mixin(...)`).
 bool ctfe_try_eval_str(Node* node, char** out_str) {
   ctfe_steps = 0;

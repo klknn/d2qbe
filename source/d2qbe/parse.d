@@ -253,6 +253,13 @@ void parse_type(Type* out_type) {
           for (int i = t.array_dims - 1; i >= 0; i--) {
             t.array_sizes[i] = al.target_type.array_sizes[i];
           }
+        } else if (strcmp(name, "string") == 0) {
+          t.name = "char";
+          t.ptr_depth = 0;
+          t.array_dims = 0;
+          t.is_slice = true;
+          t.fn_type_id = 0;
+          t.qualifiers = outer_quals;
         } else {
           t.name = name;
           t.ptr_depth = 0;

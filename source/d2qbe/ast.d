@@ -337,10 +337,23 @@ bool find_parse_var(const(Token)* ident, Type* out_t) {
   return false;
 }
 
+enum TemplateArgKind {
+  TA_type,
+  TA_int,
+  TA_float,
+  TA_string,
+  TA_alias,
+}
+
 struct TemplateArg {
+  TemplateArgKind kind;
   bool is_value;
   Type type_val;
-  int int_val;
+  long int_val;
+  double float_val;
+  const(char)* str_val;
+  Token* tok_start;
+  Token* tok_end;
 }
 
 struct TemplateSymbol {
@@ -348,6 +361,10 @@ struct TemplateSymbol {
   const(char)* param_name;
   const(char)*[MAX_TEMPLATE_PARAMS] param_names;
   bool[MAX_TEMPLATE_PARAMS] param_is_value;
+  bool[MAX_TEMPLATE_PARAMS] param_is_alias;
+  bool[MAX_TEMPLATE_PARAMS] has_default;
+  Token*[MAX_TEMPLATE_PARAMS] default_starts;
+  Token*[MAX_TEMPLATE_PARAMS] default_ends;
   int param_count;
   bool is_variadic_param;
   Token* body_start;
@@ -755,6 +772,7 @@ void init_types() {
   register_type("FILE");
   register_type("size_t");
   register_type("ptrdiff_t");
+  register_type("string");
 }
 
 /**
