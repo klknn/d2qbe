@@ -163,6 +163,48 @@ int ctfe_long_bits() {
     return cast(int)(v >> 32); // 16
 }
 
+struct CtfeRange {
+    int lo;
+    int hi;
+    this(int a, int b) { lo = a; hi = b; }
+    bool empty() { return lo >= hi; }
+    int front() { return lo; }
+    void popFront() { lo = lo + 1; }
+    int back() { return hi - 1; }
+    void popBack() { hi = hi - 1; }
+}
+
+int ctfe_range_sum() {
+    int s = 0;
+    CtfeRange r1 = CtfeRange(1, 5);
+    foreach (v; r1) {
+        s += v; // 1 + 2 + 3 + 4 = 10
+    }
+    CtfeRange r2 = CtfeRange(10, 13);
+    foreach_reverse (v; r2) {
+        s += v; // 12 + 11 + 10 = 33
+    }
+    return s; // 43
+}
+
+int ctfe_apply(int function(int) f, int x) {
+    return f(x);
+}
+
+const(char)[] ctfe_gen_decl() {
+    return "enum MIXIN_CONST = 123;";
+}
+
+const(char)[] ctfe_gen_expr() {
+    return "6 * 7";
+}
+
+const(char)[] ctfe_gen_stmt() {
+    return "mix_acc += 20;";
+}
+
+mixin(ctfe_gen_decl());
+
 // Compile-time enum manifest constants using CTFE
 enum FIB10 = fib(10);
 enum FACT6 = fact(6);
@@ -196,6 +238,12 @@ static assert(ctfe_do_while_sum(5) == 15);
 static assert(ctfe_scope_exit_val() == 18);
 static assert(ctfe_ufcs_chain(10) == 32);
 static assert(ctfe_long_bits() == 16);
+static assert(ctfe_range_sum() == 43);
+static assert(CtfeRange(7, 20).lo == 7);
+static assert(CtfeRange(7, 20).front() == 7);
+static assert(ctfe_apply(&ctfe_triple, 14) == 42);
+static assert(MIXIN_CONST == 123);
+static assert(mixin(ctfe_gen_expr()) == 42);
 
 // Top-level static if with CTFE condition
 static if (isPowerOf2(32)) {
@@ -287,6 +335,12 @@ extern(C) int main() {
         empty_cnt += 1;
     }
     assert(empty_cnt == 0);
+
+    // String mixin statement & expression at runtime
+    int mix_acc = mixin(ctfe_gen_expr());
+    mixin(ctfe_gen_stmt());
+    assert(mix_acc == 62);
+    assert(MIXIN_CONST == 123);
 
     return 0;
 }

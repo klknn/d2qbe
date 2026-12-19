@@ -194,7 +194,7 @@ unittest {
 bool is_keyword(const char* p) {
   int len = identifier_length(p);
   if (len == 0) return false;
-  const(char)* kw = "scope foreach foreach_reverse return if else while do goto for ref struct union function delegate enum cast sizeof is __traits typeof const immutable inout shared private public package export nothrow pure extern unittest continue break true false assert switch case default template alias static init alignof version debug auto this null module import __gshared";
+  const(char)* kw = "scope foreach foreach_reverse return if else while do goto for ref struct union function delegate enum cast sizeof is __traits typeof mixin const immutable inout shared private public package export nothrow pure extern unittest continue break true false assert switch case default template alias static init alignof version debug auto this null module import __gshared";
   int i = 0;
   while (kw[i] != 0) {
     int start = i;

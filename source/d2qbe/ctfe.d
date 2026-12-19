@@ -117,10 +117,22 @@ bool ctfe_lvalue_index(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
 
 /// Evaluates a struct member access (`s.field`) to its CTFE address and type.
 bool ctfe_lvalue_dot(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
+  char* base_addr = null;
+  const(char)* struct_name = null;
   CtfeLValue lhs_lv;
-  if (!ctfe_eval_lvalue(frame, node.lhs, &lhs_lv)) return false;
-  char* base_addr = lhs_lv.type.ptr_depth > 0 ? *(cast(char**) lhs_lv.addr) : lhs_lv.addr;
-  const(char)* struct_name = lhs_lv.type.name;
+  if (ctfe_eval_lvalue(frame, node.lhs, &lhs_lv)) {
+    base_addr = lhs_lv.type.ptr_depth > 0 ? *(cast(char**) lhs_lv.addr) : lhs_lv.addr;
+    struct_name = lhs_lv.type.name;
+  } else {
+    ctfe_failed = false;
+    ctfe_error_msg[0] = 0;
+    CtfeValue lhs_v;
+    if (!ctfe_eval_expr(frame, node.lhs, &lhs_v)) return false;
+    if (lhs_v.kind == CtfeValKind.CV_struct && lhs_v.ptr_val) {
+      base_addr = lhs_v.ptr_val;
+      struct_name = lhs_v.type.name;
+    }
+  }
   if (!base_addr || !struct_name) {
     ctfe_set_error("invalid struct member access in CTFE");
     return false;
@@ -325,16 +337,26 @@ bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   for (NodeList* curr = &node.args; curr && curr.value; curr = curr.next) arg_count++;
 
   if (node.lhs && node.lhs.kind == NodeKind.NK_dot) {
+    char* this_ptr = null;
+    const(char)* struct_name = null;
     CtfeLValue recv_lv;
     if (ctfe_eval_lvalue(frame, node.lhs.lhs, &recv_lv)) {
-      char* this_ptr = recv_lv.type.ptr_depth > 0 ? *(cast(char**) recv_lv.addr) : recv_lv.addr;
-      const(char)* struct_name = recv_lv.type.name;
-      if (struct_name) {
-        char[256] mangled_buf;
-        snprintf(&mangled_buf[0], 256, "_D_struct_%s_%.*s", struct_name, node.lhs.ident.len, node.lhs.ident.str);
-        Node* fn = ctfe_find_defun(&mangled_buf[0], cast(int) strlen(&mangled_buf[0]), arg_count + 1);
-        if (fn) return ctfe_call_defun(fn, frame, &node.args, this_ptr, struct_name, depth, out_val);
+      this_ptr = recv_lv.type.ptr_depth > 0 ? *(cast(char**) recv_lv.addr) : recv_lv.addr;
+      struct_name = recv_lv.type.name;
+    } else {
+      ctfe_failed = false;
+      ctfe_error_msg[0] = 0;
+      CtfeValue recv_v;
+      if (ctfe_eval_expr(frame, node.lhs.lhs, &recv_v) && recv_v.kind == CtfeValKind.CV_struct && recv_v.ptr_val) {
+        this_ptr = recv_v.ptr_val;
+        struct_name = recv_v.type.name;
       }
+    }
+    if (this_ptr && struct_name) {
+      char[256] mangled_buf;
+      snprintf(&mangled_buf[0], 256, "_D_struct_%s_%.*s", struct_name, node.lhs.ident.len, node.lhs.ident.str);
+      Node* fn = ctfe_find_defun(&mangled_buf[0], cast(int) strlen(&mangled_buf[0]), arg_count + 1);
+      if (fn) return ctfe_call_defun(fn, frame, &node.args, this_ptr, struct_name, depth, out_val);
     }
     // UFCS fallback: x.f(args...) -> f(x, args...)
     ctfe_failed = false;
@@ -349,6 +371,14 @@ bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   }
 
   if (!node.ident) { ctfe_set_error("invalid function call in CTFE"); return false; }
+
+  // Indirect call through a local function pointer variable
+  CtfeVar* fp_var = ctfe_find_var(frame, node.ident);
+  if (fp_var && fp_var.type.fn_type_id > 0) {
+    Node* target_fn = *(cast(Node**) fp_var.storage);
+    if (!target_fn) { ctfe_set_error("null function pointer call in CTFE"); return false; }
+    return ctfe_call_defun(target_fn, frame, &node.args, null, null, depth, out_val);
+  }
 
   if (node.type.name && find_struct(node.type.name) != null) {
     StructType* st = find_struct(node.type.name);
@@ -460,6 +490,22 @@ bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
     return ctfe_read_mem(lv.addr, &lv.type, out_val);
   }
   if (node.kind == NodeKind.NK_addr) {
+    if (node.lhs && node.lhs.kind == NodeKind.NK_lvar && !ctfe_find_var(frame, node.lhs.ident)) {
+      // Address of a function (&fn) for CTFE function pointers
+      for (int i = 0; i < code_count; i++) {
+        Node* fn = code[i];
+        if (fn && fn.kind == NodeKind.NK_defun && fn.ident &&
+            fn.ident.len == node.lhs.ident.len &&
+            strncmp(fn.ident.str, node.lhs.ident.str, fn.ident.len) == 0) {
+          Type ft;
+          ctfe_init_int_type(&ft);
+          ft.name = "__fnptr";
+          ft.fn_type_id = 1;
+          ctfe_make_ptr(cast(char*) fn, &ft, out_val);
+          return true;
+        }
+      }
+    }
     CtfeLValue lv;
     if (!ctfe_eval_lvalue(frame, node.lhs, &lv)) return false;
     Type pt = lv.type;
@@ -632,10 +678,85 @@ bool ctfe_exec_do_while(CtfeFrame* frame, Node* node) {
   return true;
 }
 
-/// Executes a `foreach` or `foreach_reverse` over a static array or slice inside CTFE.
+/// Executes a `foreach` / `foreach_reverse` over a struct InputRange / BidirectionalRange in CTFE.
+bool ctfe_exec_foreach_range(CtfeFrame* frame, Node* node, CtfeValue* agg) {
+  const(char)* sname = agg.type.name;
+  char[256] empty_nm;
+  char[256] elem_nm;
+  char[256] pop_nm;
+  bool rev = (node.val != 0);
+  const(char)* elem_fmt = "_D_struct_%s_front";
+  const(char)* pop_fmt = "_D_struct_%s_popFront";
+  if (rev) {
+    elem_fmt = "_D_struct_%s_back";
+    pop_fmt = "_D_struct_%s_popBack";
+  }
+  snprintf(&empty_nm[0], 256, "_D_struct_%s_empty", sname);
+  snprintf(&elem_nm[0], 256, elem_fmt, sname);
+  snprintf(&pop_nm[0], 256, pop_fmt, sname);
+
+  Node* empty_fn = ctfe_find_defun(&empty_nm[0], cast(int) strlen(&empty_nm[0]), 1);
+  Node* elem_fn = ctfe_find_defun(&elem_nm[0], cast(int) strlen(&elem_nm[0]), 1);
+  Node* pop_fn = ctfe_find_defun(&pop_nm[0], cast(int) strlen(&pop_nm[0]), 1);
+  if (!empty_fn || !elem_fn || !pop_fn) {
+    ctfe_set_error("struct in CTFE foreach missing empty/front/popFront");
+    return false;
+  }
+
+  int depth = frame ? frame.depth + 1 : 1;
+  char* rng_ptr = agg.ptr_val;
+  NodeList empty_args;
+  empty_args.value = null;
+  empty_args.next = null;
+  int idx = 0;
+
+  while (true) {
+    if (!ctfe_step()) return false;
+    CtfeValue is_emp;
+    if (!ctfe_call_defun(empty_fn, frame, &empty_args, rng_ptr, sname, depth, &is_emp)) return false;
+    if (ctfe_is_truthy(&is_emp)) break;
+
+    CtfeValue ev;
+    if (!ctfe_call_defun(elem_fn, frame, &empty_args, rng_ptr, sname, depth, &ev)) return false;
+
+    int saved_locals = frame.locals_count;
+    if (node.params[0]) {
+      Type it;
+      ctfe_init_int_type(&it);
+      CtfeVar* iv = ctfe_add_var(frame, node.params[0], &it, false, null);
+      if (!iv) { ctfe_pop_locals(frame, saved_locals); return false; }
+      CtfeValue idx_val;
+      ctfe_make_int(idx, &idx_val);
+      ctfe_write_mem(iv.storage, &iv.type, &idx_val);
+    }
+    Type et = ev.type;
+    if (node.type.name && strcmp(node.type.name, "auto") != 0) et = node.type;
+    CtfeVar* lv = ctfe_add_var(frame, node.ident, &et, false, null);
+    if (!lv || !ctfe_write_mem(lv.storage, &lv.type, &ev)) {
+      ctfe_pop_locals(frame, saved_locals);
+      return false;
+    }
+    bool ok = ctfe_exec_stmt(frame, node.then);
+    ctfe_pop_locals(frame, saved_locals);
+    if (!ok) return false;
+    if (frame.flow == CtfeFlow.FlowBreak) { frame.flow = CtfeFlow.FlowNone; break; }
+    if (frame.flow == CtfeFlow.FlowContinue) frame.flow = CtfeFlow.FlowNone;
+    if (frame.flow == CtfeFlow.FlowReturn) break;
+
+    CtfeValue pop_ret;
+    if (!ctfe_call_defun(pop_fn, frame, &empty_args, rng_ptr, sname, depth, &pop_ret)) return false;
+    idx++;
+  }
+  return true;
+}
+
+/// Executes a `foreach` or `foreach_reverse` over a static array, slice, or range inside CTFE.
 bool ctfe_exec_foreach(CtfeFrame* frame, Node* node) {
   CtfeValue agg;
   if (!ctfe_eval_expr(frame, node.lhs, &agg)) return false;
+  if (agg.kind == CtfeValKind.CV_struct && agg.ptr_val && agg.type.name) {
+    return ctfe_exec_foreach_range(frame, node, &agg);
+  }
   char* base_ptr = agg.ptr_val;
   int len = 0;
   Type elem_t = agg.type;
@@ -817,6 +938,26 @@ bool ctfe_call_defun(Node* fn, CtfeFrame* caller_frame, NodeList* arg_nodes,
   return ok;
 }
 
+/// Evaluates `node` at compile time to a null-terminated string (used by `mixin(...)`).
+bool ctfe_try_eval_str(Node* node, char** out_str) {
+  ctfe_steps = 0;
+  ctfe_failed = false;
+  ctfe_error_msg[0] = 0;
+
+  CtfeValue val;
+  ctfe_make_int(0, &val);
+  bool ok = ctfe_eval_expr(null, node, &val);
+  if (!ok || ctfe_failed || val.kind != CtfeValKind.CV_slice || !val.ptr_val) {
+    *out_str = null;
+    return false;
+  }
+  char* res = cast(char*) calloc(1, val.slice_len + 1);
+  memcpy(res, val.ptr_val, val.slice_len);
+  res[val.slice_len] = '\0';
+  *out_str = res;
+  return true;
+}
+
 /// Attempts to evaluate `node` at compile time, storing the integer result in `out_val`.
 bool ctfe_try_eval(Node* node, int* out_val) {
   ctfe_steps = 0;
@@ -970,5 +1111,18 @@ unittest {
   assert(ctfe_try_eval(expr(), &res) && res == 41);
   user_input = cast(char*) "ctfe_long_shift()"; token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 8);
+
+  // Range foreach/foreach_reverse, rvalue struct chaining, fnptr, and string mixin
+  user_input = cast(char*) "struct CRng { int lo; int hi; bool empty() { return lo >= hi; } int front() { return lo; } void popFront() { lo = lo + 1; } int back() { return hi - 1; } void popBack() { hi = hi - 1; } } CRng make_rng(int a, int b) { CRng r; r.lo = a; r.hi = b; return r; } int sum_rng() { int s = 0; foreach (v; make_rng(1, 5)) s += v; foreach_reverse (i, v; make_rng(1, 4)) s += v * 10 + i; return s; } int inc1(int x) { return x + 1; } int apply_fp(int function(int) f, int x) { return f(x); } const(char)[] gen_expr() { return \"6 * 7\"; }";
+  token = tokenize(user_input);
+  program();
+  user_input = cast(char*) "sum_rng()"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 73);
+  user_input = cast(char*) "make_rng(3, 9).lo"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 3);
+  user_input = cast(char*) "apply_fp(&inc1, 41)"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 42);
+  user_input = cast(char*) "mixin(gen_expr())"; token = tokenize(user_input);
+  assert(eval_const_expr(expr()) == 42);
   ctfe_reset_test_state();
 }

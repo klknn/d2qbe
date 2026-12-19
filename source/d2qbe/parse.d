@@ -1251,6 +1251,45 @@ unittest {
  * Parses a primary expression followed by any postfix operators.
  * EBNF: primary = num | "true" | "false" | "cast" "(" Type ")" unary | ident ("(" expr* ")")? | "(" expr ")" | postfix_ops
  */
+/// Evaluates `mixin(expr)` via CTFE and tokenizes the resulting D source string.
+Token* eval_mixin_tokens() {
+  expect("(");
+  Node* arg = expr();
+  expect(")");
+  char* code_str = null;
+  if (!ctfe_try_eval_str(arg, &code_str) || !code_str) {
+    error("mixin argument must evaluate to a compile-time string");
+  }
+  return tokenize(code_str);
+}
+
+/// Parses a `mixin(str_expr);` declaration or statement.
+Node* parse_mixin_stmt(bool is_top_level) {
+  expect("mixin");
+  Token* mix_toks = eval_mixin_tokens();
+  expect(";");
+  NodeList* stmts = null;
+  Node* block = init_static_foreach_block(is_top_level, &stmts);
+  Token* saved = token;
+  token = mix_toks;
+  while (token && !at_eof()) {
+    if (is_top_level) parse_top_level();
+    else stmts = push_back(stmts, stmt());
+  }
+  token = saved;
+  return block;
+}
+
+/// Parses a `mixin(str_expr)` expression inside `primary()`.
+Node* parse_mixin_expr() {
+  Token* mix_toks = eval_mixin_tokens();
+  Token* saved = token;
+  token = mix_toks;
+  Node* res = expr();
+  token = saved;
+  return res;
+}
+
 Node* primary() {
   Node* node;
   if (is_lambda_start(token)) {
@@ -1271,6 +1310,8 @@ Node* primary() {
     node = parse_is_expr();
   } else if (consume("__traits")) {
     node = parse_traits_expr();
+  } else if (consume("mixin")) {
+    node = parse_mixin_expr();
   } else if (consume("cast")) {
     expect("(");
     Type cast_type;
@@ -2362,6 +2403,7 @@ Node* stmt() {
   if (consume("while")) return parse_while_stmt();
   if (consume("do")) return parse_do_while_stmt();
   if (is_token("foreach") || is_token("foreach_reverse")) return parse_foreach();
+  if (is_token("mixin")) return parse_mixin_stmt(false);
   if (consume("for")) return parse_for_stmt();
   Node* node = expr();
   expect(";");
@@ -3048,6 +3090,10 @@ void parse_top_level() {
   }
   if (is_token("alias")) {
     parse_alias();
+    return;
+  }
+  if (is_token("mixin")) {
+    parse_mixin_stmt(true);
     return;
   }
   if (is_token("static")) {

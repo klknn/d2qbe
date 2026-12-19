@@ -242,7 +242,7 @@ bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
     ctfe_make_slice(sptr, cast(int) slen, t, out_val);
     return true;
   }
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || (t.fn_type_id > 0 && !is_delegate_type(t))) {
     char** pp = cast(char**) addr;
     ctfe_make_ptr(*pp, t, out_val);
     return true;
@@ -313,7 +313,7 @@ bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
     *(cast(char**) (addr + 8)) = sptr;
     return true;
   }
-  if (t.ptr_depth > 0) {
+  if (t.ptr_depth > 0 || (t.fn_type_id > 0 && !is_delegate_type(t))) {
     char** pp = cast(char**) addr;
     *pp = val.ptr_val;
     return true;
