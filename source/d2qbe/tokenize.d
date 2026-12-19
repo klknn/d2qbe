@@ -1,3 +1,8 @@
+/**
+ * Lexical analyzer (tokenizer) for the d2qbe `-betterC` D subset.
+ * Converts raw source text into a singly linked list of `Token`s and provides
+ * lookahead/consumption helpers (`consume`, `expect`, `consume_ident`).
+ */
 module d2qbe.tokenize;
 
 import d2qbe.c_declarations;
@@ -179,58 +184,18 @@ unittest {
   assert(identifier_length("a0=1") == 2);
 }
 
+/// Returns true if the leading identifier at `p` is a reserved D keyword.
 bool is_keyword(const char* p) {
   int len = identifier_length(p);
-  if (len == 5 && strncmp(p, "scope", 5) == 0) return true;
-  if (len == 7 && strncmp(p, "foreach", 7) == 0) return true;
-  if (len == 15 && strncmp(p, "foreach_reverse", 15) == 0) return true;
-  if (len == 6 && strncmp(p, "return", 6) == 0) return true;
-  if (len == 2 && strncmp(p, "if", 2) == 0) return true;
-  if (len == 4 && strncmp(p, "else", 4) == 0) return true;
-  if (len == 5 && strncmp(p, "while", 5) == 0) return true;
-  if (len == 2 && strncmp(p, "do", 2) == 0) return true;
-  if (len == 4 && strncmp(p, "goto", 4) == 0) return true;
-  if (len == 3 && strncmp(p, "for", 3) == 0) return true;
-  if (len == 3 && strncmp(p, "ref", 3) == 0) return true;
-  if (len == 6 && strncmp(p, "struct", 6) == 0) return true;
-  if (len == 5 && strncmp(p, "union", 5) == 0) return true;
-  if (len == 8 && strncmp(p, "function", 8) == 0) return true;
-  if (len == 4 && strncmp(p, "enum", 4) == 0) return true;
-  if (len == 4 && strncmp(p, "cast", 4) == 0) return true;
-  if (len == 6 && strncmp(p, "sizeof", 6) == 0) return true;
-  if (len == 5 && strncmp(p, "const", 5) == 0) return true;
-  if (len == 9 && strncmp(p, "immutable", 9) == 0) return true;
-  if (len == 5 && strncmp(p, "inout", 5) == 0) return true;
-  if (len == 6 && strncmp(p, "shared", 6) == 0) return true;
-  if (len == 7 && strncmp(p, "private", 7) == 0) return true;
-  if (len == 6 && strncmp(p, "public", 6) == 0) return true;
-  if (len == 7 && strncmp(p, "package", 7) == 0) return true;
-  if (len == 6 && strncmp(p, "export", 6) == 0) return true;
-  if (len == 7 && strncmp(p, "nothrow", 7) == 0) return true;
-  if (len == 4 && strncmp(p, "pure", 4) == 0) return true;
-  if (len == 6 && strncmp(p, "extern", 6) == 0) return true;
-  if (len == 8 && strncmp(p, "unittest", 8) == 0) return true;
-  if (len == 8 && strncmp(p, "continue", 8) == 0) return true;
-  if (len == 5 && strncmp(p, "break", 5) == 0) return true;
-  if (len == 4 && strncmp(p, "true", 4) == 0) return true;
-  if (len == 5 && strncmp(p, "false", 5) == 0) return true;
-  if (len == 6 && strncmp(p, "assert", 6) == 0) return true;
-  if (len == 6 && strncmp(p, "switch", 6) == 0) return true;
-  if (len == 4 && strncmp(p, "case", 4) == 0) return true;
-  if (len == 7 && strncmp(p, "default", 7) == 0) return true;
-  if (len == 8 && strncmp(p, "template", 8) == 0) return true;
-  if (len == 5 && strncmp(p, "alias", 5) == 0) return true;
-  if (len == 6 && strncmp(p, "static", 6) == 0) return true;
-  if (len == 4 && strncmp(p, "init", 4) == 0) return true;
-  if (len == 7 && strncmp(p, "alignof", 7) == 0) return true;
-  if (len == 7 && strncmp(p, "version", 7) == 0) return true;
-  if (len == 5 && strncmp(p, "debug", 5) == 0) return true;
-  if (len == 4 && strncmp(p, "auto", 4) == 0) return true;
-  if (len == 4 && strncmp(p, "this", 4) == 0) return true;
-  if (len == 4 && strncmp(p, "null", 4) == 0) return true;
-  if (len == 6 && strncmp(p, "module", 6) == 0) return true;
-  if (len == 6 && strncmp(p, "import", 6) == 0) return true;
-  if (len == 9 && strncmp(p, "__gshared", 9) == 0) return true;
+  if (len == 0) return false;
+  const(char)* kw = "scope foreach foreach_reverse return if else while do goto for ref struct union function enum cast sizeof const immutable inout shared private public package export nothrow pure extern unittest continue break true false assert switch case default template alias static init alignof version debug auto this null module import __gshared";
+  int i = 0;
+  while (kw[i] != 0) {
+    int start = i;
+    while (kw[i] != 0 && kw[i] != ' ') i++;
+    if (i - start == len && strncmp(p, kw + start, len) == 0) return true;
+    if (kw[i] == ' ') i++;
+  }
   return false;
 }
 

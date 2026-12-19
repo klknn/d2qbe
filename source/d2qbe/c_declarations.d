@@ -1,3 +1,7 @@
+/**
+ * Minimal C standard library `extern (C)` declarations used by d2qbe.
+ * Avoids importing druntime/Phobos headers so self-hosting stays self-contained.
+ */
 module d2qbe.c_declarations;
 
 extern (C) void* calloc(size_t nmemb, size_t size);

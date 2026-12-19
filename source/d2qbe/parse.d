@@ -1,3 +1,9 @@
+/**
+ * Recursive-descent parser for the d2qbe `-betterC` D subset.
+ * Parses declarations, types, expressions, statements, templates, and
+ * compile-time conditionals (`version`, `debug`, `static if`, `static foreach`)
+ * into AST nodes stored in `code[]`.
+ */
 module d2qbe.parse;
 
 import d2qbe.ast;
@@ -746,9 +752,140 @@ Node* new_node_num(int val) {
   return node;
 }
 
-// ENBF: primary = num | "true" | "false" | "cast" "(" Type ")" unary | ident ("(" expr* ")")? | "(" expr ")"
+/// Parses a comma-separated argument list up to the closing `)`.
+void parse_call_args(Node* call) {
+  NodeList* args = &call.args;
+  while (!consume(")")) {
+    args = push_back(args, expr());
+    consume(",");
+  }
+}
+
+/// Parses a type-led expression (`.sizeof`/`.init`/`.alignof`, struct constructor, or template call).
+Node* parse_type_expr() {
+  if (is_type_property_expression(token)) {
+    Type t;
+    parse_type(&t);
+    expect(".");
+    if (consume("sizeof")) return new_node_num(get_type_size(&t));
+    if (consume("init")) return new_node_num(0);
+    if (consume("alignof")) return new_node_num(get_type_alignment(&t));
+    error_at(token.str, "unknown type property");
+  }
+  Type t;
+  parse_type(&t);
+  if (!is_token("(")) {
+    expect(".");
+    return primary();
+  }
+  Node* node = new_node(NodeKind.NK_funcall);
+  Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
+  fn_tok.kind = TokenKind.TK_identifier;
+  if (find_struct(t.name)) {
+    node.type = t;
+    char[256] mangled;
+    snprintf(&mangled[0], 256, "_D_struct_%s___ctor", t.name);
+    char* ctor_name = cast(char*) calloc(1, strlen(&mangled[0]) + 1);
+    strcpy(ctor_name, &mangled[0]);
+    fn_tok.str = ctor_name;
+    fn_tok.len = cast(int) strlen(ctor_name);
+  } else {
+    fn_tok.str = cast(char*) t.name;
+    fn_tok.len = cast(int) strlen(t.name);
+  }
+  node.ident = fn_tok;
+  expect("(");
+  parse_call_args(node);
+  return node;
+}
+
+/// Parses an identifier-led primary expression (constant, template call, function call, or variable).
+Node* parse_ident_primary(Token* tok) {
+  int const_val;
+  if (lookup_constant(tok, &const_val)) return new_node_num(const_val);
+
+  Token* final_tok = tok;
+  if (is_token("!")) {
+    char* base_name = cast(char*) calloc(1, tok.len + 1);
+    memcpy(base_name, tok.str, tok.len);
+    char* tmpl_mangled = resolve_template_instantiation(base_name);
+    final_tok = cast(Token*) calloc(1, Token.sizeof);
+    final_tok.kind = TokenKind.TK_identifier;
+    final_tok.str = tmpl_mangled;
+    final_tok.len = cast(int) strlen(tmpl_mangled);
+  }
+  Node* node = new_node(NodeKind.NK_lvar);
+  if (consume("(")) {
+    node.kind = NodeKind.NK_funcall;
+    parse_call_args(node);
+  }
+  node.ident = final_tok;
+  return node;
+}
+
+/// Parses chained postfix operators (`[i]`, `[a..b]`, `.member`, `.method()`, `()`, `++`, `--`).
+Node* parse_postfix(Node* node) {
+  for (;;) {
+    if (consume("[")) {
+      Node* start_expr = expr();
+      if (consume("..")) {
+        Node* slice = new_node(NodeKind.NK_slice);
+        slice.lhs = node;
+        slice.rhs = start_expr;
+        slice.cond = expr();
+        expect("]");
+        node = slice;
+      } else {
+        Node* idx = new_node(NodeKind.NK_index);
+        idx.lhs = node;
+        idx.rhs = start_expr;
+        expect("]");
+        node = idx;
+      }
+    } else if (consume(".")) {
+      Token* mem_tok;
+      if (consume("sizeof")) {
+        mem_tok = cast(Token*) calloc(1, Token.sizeof);
+        mem_tok.kind = TokenKind.TK_identifier;
+        mem_tok.str = cast(char*) "sizeof";
+        mem_tok.len = 6;
+      } else {
+        mem_tok = consume_ident();
+        if (!mem_tok) error_at(token.str, "member name expected");
+      }
+      Node* dot_node = new_node(NodeKind.NK_dot);
+      dot_node.lhs = node;
+      dot_node.ident = mem_tok;
+      if (consume("(")) {
+        Node* call = new_node(NodeKind.NK_funcall);
+        call.lhs = dot_node;
+        parse_call_args(call);
+        node = call;
+      } else {
+        node = dot_node;
+      }
+    } else if (consume("(")) {
+      Node* call = new_node(NodeKind.NK_funcall);
+      call.lhs = node;
+      parse_call_args(call);
+      node = call;
+    } else if (consume("++")) {
+      Node* inc = new_node(NodeKind.NK_post_inc);
+      inc.lhs = node;
+      node = inc;
+    } else if (consume("--")) {
+      Node* dec = new_node(NodeKind.NK_post_dec);
+      dec.lhs = node;
+      node = dec;
+    } else {
+      break;
+    }
+  }
+  return node;
+}
+
 /**
- * Parses a primary expression.
+ * Parses a primary expression followed by any postfix operators.
  * EBNF: primary = num | "true" | "false" | "cast" "(" Type ")" unary | ident ("(" expr* ")")? | "(" expr ")" | postfix_ops
  */
 Node* primary() {
@@ -758,9 +895,7 @@ Node* primary() {
     expect(")");
   } else if (consume("true")) {
     node = new_node_num(1);
-  } else if (consume("false")) {
-    node = new_node_num(0);
-  } else if (consume("null")) {
+  } else if (consume("false") || consume("null")) {
     node = new_node_num(0);
   } else if (is_token("this")) {
     Token* this_tok = token;
@@ -784,177 +919,16 @@ Node* primary() {
     node.ident = token;
     token = token.next;
   } else if (is_type_expression_start(token)) {
-    bool is_prop = is_type_property_expression(token);
-    
-    if (is_prop) {
-      Type t;
-      parse_type(&t);
-      expect(".");
-      if (consume("sizeof")) {
-        node = new_node_num(get_type_size(&t));
-      } else if (consume("init")) {
-        node = new_node_num(0);
-      } else if (consume("alignof")) {
-        node = new_node_num(get_type_alignment(&t));
-      } else {
-        error_at(token.str, "unknown type property");
-      }
-    } else {
-      Type t;
-      parse_type(&t);
-      if (is_token("(")) {
-        if (find_struct(t.name)) {
-          node = new_node(NodeKind.NK_funcall);
-          node.type = t;
-          
-          char[256] mangled;
-          snprintf(&mangled[0], 256, "_D_struct_%s___ctor", t.name);
-          char* ctor_name = cast(char*) calloc(1, strlen(&mangled[0]) + 1);
-          strcpy(ctor_name, &mangled[0]);
-          
-          Token* ctor_tok = cast(Token*) calloc(1, Token.sizeof);
-          ctor_tok.kind = TokenKind.TK_identifier;
-          ctor_tok.str = ctor_name;
-          ctor_tok.len = cast(int) strlen(ctor_name);
-          
-          node.ident = ctor_tok;
-          
-          expect("(");
-          NodeList* args = &node.args;
-          while (!consume(")")) {
-            args = push_back(args, expr());
-            consume(",");
-          }
-        } else {
-          node = cast(Node*) calloc(1, Node.sizeof);
-          node.kind = NodeKind.NK_funcall;
-          
-          Token* fn_tok = cast(Token*) calloc(1, Token.sizeof);
-          fn_tok.kind = TokenKind.TK_identifier;
-          fn_tok.str = cast(char*) t.name;
-          fn_tok.len = cast(int) strlen(t.name);
-          node.ident = fn_tok;
-          
-          expect("(");
-          NodeList* args = &node.args;
-          while (!consume(")")) {
-            args = push_back(args, expr());
-            consume(",");
-          }
-        }
-      } else {
-        expect(".");
-        node = primary();
-      }
-    }
+    node = parse_type_expr();
   } else {
     Token* tok = consume_ident();
     if (tok) {
-      int const_val;
-      if (lookup_constant(tok, &const_val)) {
-        node = new_node_num(const_val);
-      } else {
-        char* base_name = cast(char*) calloc(1, tok.len + 1);
-        memcpy(base_name, tok.str, tok.len);
-        
-        Token* final_tok = tok;
-        if (is_token("!")) {
-          char* tmpl_mangled = resolve_template_instantiation(base_name);
-          final_tok = cast(Token*) calloc(1, Token.sizeof);
-          final_tok.kind = TokenKind.TK_identifier;
-          final_tok.str = tmpl_mangled;
-          final_tok.len = cast(int) strlen(tmpl_mangled);
-        }
-        
-        node = cast(Node*) calloc(1, Node.sizeof);
-        if (consume("(")) {
-          node.kind = NodeKind.NK_funcall;
-          NodeList* args = &node.args;
-          while (!consume(")")) {
-            args = push_back(args, expr());
-            bool _ = consume(","); // TODO: more strict syntax check.
-          }
-        }
-        else {
-          node.kind = NodeKind.NK_lvar;
-        }
-        node.ident = final_tok;
-      }
-    }
-    else {
+      node = parse_ident_primary(tok);
+    } else {
       node = new_node_num(expect_number());
     }
   }
-
-  // Parse postfix operators x[y] and x.y
-  for (;;) {
-    if (consume("[")) {
-      Node* start_expr = expr();
-      if (consume("..")) {
-        Node* slice = new_node(NodeKind.NK_slice);
-        slice.lhs = node; // target (array, pointer, or slice)
-        slice.rhs = start_expr; // start index
-        slice.cond = expr(); // end index
-        expect("]");
-        node = slice;
-      } else {
-        Node* idx = new_node(NodeKind.NK_index);
-        idx.lhs = node;
-        idx.rhs = start_expr;
-        expect("]");
-        node = idx;
-      }
-    } else if (consume(".")) {
-      Token* mem_tok;
-      if (consume("sizeof")) {
-        mem_tok = cast(Token*) calloc(1, Token.sizeof);
-        mem_tok.kind = TokenKind.TK_identifier;
-        mem_tok.str = cast(char*) "sizeof";
-        mem_tok.len = 6;
-      } else {
-        mem_tok = consume_ident();
-        if (!mem_tok) error_at(token.str, "member name expected");
-      }
-      
-      if (consume("(")) {
-        Node* call = new_node(NodeKind.NK_funcall);
-        call.lhs = new_node(NodeKind.NK_dot);
-        call.lhs.lhs = node;
-        call.lhs.ident = mem_tok;
-        NodeList* args = &call.args;
-        while (!consume(")")) {
-          args = push_back(args, expr());
-          bool _ = consume(",");
-        }
-        node = call;
-      } else {
-        Node* dot_node = new_node(NodeKind.NK_dot);
-        dot_node.lhs = node;
-        dot_node.ident = mem_tok;
-        node = dot_node;
-      }
-    } else if (consume("(")) {
-      Node* call = new_node(NodeKind.NK_funcall);
-      call.lhs = node;
-      NodeList* args = &call.args;
-      while (!consume(")")) {
-        args = push_back(args, expr());
-        consume(",");
-      }
-      node = call;
-    } else if (consume("++")) {
-      Node* inc = new_node(NodeKind.NK_post_inc);
-      inc.lhs = node;
-      node = inc;
-    } else if (consume("--")) {
-      Node* dec = new_node(NodeKind.NK_post_dec);
-      dec.lhs = node;
-      node = dec;
-    } else {
-      break;
-    }
-  }
-  return node;
+  return parse_postfix(node);
 }
 
 unittest {

@@ -1,3 +1,8 @@
+/**
+ * Compile-time capacity limits and target layout configuration for d2qbe.
+ * Keeps all compiler tables fixed-size so d2qbe stays within its self-hosted
+ * `-betterC` subset without GC or dynamic arrays.
+ */
 module d2qbe.config;
 
 enum MAX_PARAM_SIZE = 10;

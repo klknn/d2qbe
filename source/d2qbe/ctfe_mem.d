@@ -1,3 +1,8 @@
+/**
+ * Memory model, value representation, and stack frame storage for CTFE.
+ * Manages `CtfeValue` tagged values, `CtfeFrame` local variable slots,
+ * typed memory reads/writes, and recursion/cycle step guards.
+ */
 module d2qbe.ctfe_mem;
 
 import d2qbe.c_declarations;
@@ -55,6 +60,7 @@ int ctfe_steps = 0;
 bool ctfe_failed = false;
 char[256] ctfe_error_msg;
 
+/// Records the first CTFE failure message and marks the evaluation as failed.
 void ctfe_set_error(const(char)* msg) {
   if (!ctfe_failed) {
     ctfe_failed = true;
@@ -62,6 +68,7 @@ void ctfe_set_error(const(char)* msg) {
   }
 }
 
+/// Increments the CTFE execution step counter and fails if `MAX_CTFE_STEPS` is exceeded.
 bool ctfe_step() {
   if (ctfe_failed) return false;
   ctfe_steps++;
@@ -72,6 +79,7 @@ bool ctfe_step() {
   return true;
 }
 
+/// Returns true if a CTFE value is non-zero (or non-null for pointers).
 bool ctfe_is_truthy(CtfeValue* v) {
   if (v.kind == CtfeValKind.CV_ptr) return v.ptr_val != null;
   return v.int_val != 0;
@@ -92,6 +100,7 @@ unittest {
   assert(!ctfe_is_truthy(&np));
 }
 
+/// Initializes `t` to a plain `int` type descriptor.
 void ctfe_init_int_type(Type* t) {
   t.name = "int";
   t.ptr_depth = 0;
@@ -104,6 +113,7 @@ void ctfe_init_int_type(Type* t) {
   }
 }
 
+/// Constructs an integer `CtfeValue` with value `v`.
 void ctfe_make_int(int v, CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_int;
   out_val.int_val = v;
@@ -112,6 +122,7 @@ void ctfe_make_int(int v, CtfeValue* out_val) {
   ctfe_init_int_type(&out_val.type);
 }
 
+/// Constructs a void `CtfeValue`.
 void ctfe_make_void(CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_void;
   out_val.int_val = 0;
@@ -121,6 +132,7 @@ void ctfe_make_void(CtfeValue* out_val) {
   out_val.type.name = "void";
 }
 
+/// Constructs a pointer `CtfeValue` pointing to `p` with type `t`.
 void ctfe_make_ptr(char* p, Type* t, CtfeValue* out_val) {
   out_val.kind = CtfeValKind.CV_ptr;
   out_val.int_val = 0;
@@ -129,12 +141,14 @@ void ctfe_make_ptr(char* p, Type* t, CtfeValue* out_val) {
   out_val.type = *t;
 }
 
+/// Returns true if `t` is a non-pointer, non-array struct or union value type.
 bool ctfe_is_struct_type(Type* t) {
   if (!t || !t.name) return false;
   if (t.ptr_depth > 0 || t.array_dims > 0 || t.is_slice) return false;
   return find_struct(t.name) != null;
 }
 
+/// Removes the outermost static array dimension from `t` in place.
 void ctfe_pop_array_dim(Type* t) {
   for (int i = 0; i < t.array_dims - 1; i++) {
     t.array_sizes[i] = t.array_sizes[i + 1];
@@ -143,6 +157,7 @@ void ctfe_pop_array_dim(Type* t) {
   t.array_dims--;
 }
 
+/// Returns the byte size of an element pointed to or contained by `t`.
 int ctfe_elem_size(Type* t) {
   if (t.ptr_depth > 0) {
     Type elem = *t;
@@ -157,6 +172,7 @@ int ctfe_elem_size(Type* t) {
   return 1;
 }
 
+/// Reads a typed value of type `t` from simulated CTFE memory at `addr`.
 bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
   if (!addr) {
     ctfe_set_error("null pointer dereference in CTFE");
@@ -201,6 +217,7 @@ bool ctfe_read_mem(char* addr, Type* t, CtfeValue* out_val) {
   return true;
 }
 
+/// Writes `val` as type `t` into simulated CTFE memory at `addr`.
 bool ctfe_write_mem(char* addr, Type* t, CtfeValue* val) {
   if (!addr) {
     ctfe_set_error("null pointer write in CTFE");
@@ -252,6 +269,7 @@ unittest {
   assert(r.int_val == -123);
 }
 
+/// Looks up a local variable by token in the current CTFE call frame.
 CtfeVar* ctfe_find_var(CtfeFrame* frame, const(Token)* ident) {
   if (!frame || !ident) return null;
   for (int i = frame.locals_count - 1; i >= 0; i--) {
@@ -263,6 +281,7 @@ CtfeVar* ctfe_find_var(CtfeFrame* frame, const(Token)* ident) {
   return null;
 }
 
+/// Looks up a local variable by C-string name in the current CTFE call frame.
 CtfeVar* ctfe_find_var_by_cstr(CtfeFrame* frame, const(char)* name) {
   if (!frame || !name) return null;
   int len = cast(int) strlen(name);
@@ -275,6 +294,7 @@ CtfeVar* ctfe_find_var_by_cstr(CtfeFrame* frame, const(char)* name) {
   return null;
 }
 
+/// Allocates or binds a local variable slot in `frame` and returns it.
 CtfeVar* ctfe_add_var(CtfeFrame* frame, const(Token)* ident, Type* t, bool is_ref, char* ref_addr) {
   if (frame.locals_count >= MAX_CTFE_LOCALS) {
     ctfe_set_error("too many local variables in CTFE frame");
@@ -305,6 +325,7 @@ CtfeVar* ctfe_add_var(CtfeFrame* frame, const(Token)* ident, Type* t, bool is_re
   return v;
 }
 
+/// Frees and pops local variables in `frame` back down to `target_count`.
 void ctfe_pop_locals(CtfeFrame* frame, int target_count) {
   while (frame.locals_count > target_count) {
     frame.locals_count--;
@@ -334,6 +355,7 @@ unittest {
   ctfe_pop_locals(&frame, 0);
 }
 
+/// Counts the number of declared parameters on an `NK_defun` AST node.
 int ctfe_count_defun_params(Node* fn) {
   int n = 0;
   while (n < MAX_PARAM_SIZE && fn.params_types[n].name != null) {
@@ -342,6 +364,7 @@ int ctfe_count_defun_params(Node* fn) {
   return n;
 }
 
+/// Finds a parsed non-extern `NK_defun` matching `name` and argument count.
 Node* ctfe_find_defun(const(char)* name, int name_len, int arg_count) {
   Node* fallback = null;
   for (int i = 0; i < code_count; i++) {

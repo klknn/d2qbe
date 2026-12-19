@@ -1,3 +1,8 @@
+/**
+ * Mutable code-generation state and QBE type/symbol helpers.
+ * Tracks string literal pools, global/local variable tables, loop/switch
+ * label stacks, and target-aware QBE ABI type mappings.
+ */
 module d2qbe.codegen_state;
 
 import d2qbe.c_declarations;
@@ -133,10 +138,12 @@ const(char)*[MAX_LOCALS] pending_static_labels;
 int pending_static_locals_count = 0;
 int static_local_counter = 0;
 
+/// Returns the QBE ABI type character for pointers (`w` on Wasm32, `l` on Native64).
 char qbe_address_type() {
   return target_layout == TargetLayout.Wasm32 ? 'w' : 'l';
 }
 
+/// Returns true if `t` is a 64-bit integer scalar (`long`, `ulong`, `size_t`, `ptrdiff_t`).
 bool is_64bit_int_type(Type* t) {
   if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0) return false;
   if (strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return true;
@@ -144,6 +151,7 @@ bool is_64bit_int_type(Type* t) {
   return false;
 }
 
+/// Returns true if `t` is an unsigned integer or character type.
 bool is_unsigned_type(Type* t) {
   if (!t || !t.name) return false;
   if (t.ptr_depth > 0) return true;
@@ -154,12 +162,14 @@ bool is_unsigned_type(Type* t) {
          strcmp(t.name, "bool") == 0;
 }
 
+/// Returns true if `t` requires unsigned division/modulo/comparison ops in QBE.
 bool is_unsigned_arith_type(Type* t) {
   if (!t || !t.name || t.ptr_depth > 0) return false;
   return strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 ||
          strcmp(t.name, "size_t") == 0 || strcmp(t.name, "dchar") == 0;
 }
 
+/// Maps a D `Type` to its QBE base type (`w`, `l`, `s`, or `d`).
 char qbe_type_for_type(Type* t) {
   if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0) return qbe_address_type();
   if (strcmp(t.name, "float") == 0) return 's';
@@ -184,6 +194,7 @@ unittest {
   assert(qbe_type_for_type(&t) == qbe_address_type());
 }
 
+/// Looks up a registered function symbol matching `ident` (mangled or unmangled).
 FunctionSymbol* find_function_by_token(const(Token)* ident) {
   if (!ident) return null;
   for (int i = 0; i < registered_functions_count; i++) {
@@ -201,6 +212,7 @@ FunctionSymbol* find_function_by_token(const(Token)* ident) {
   return null;
 }
 
+/// Creates and registers a `FnType` entry mirroring a `FunctionSymbol` signature.
 int fn_type_from_symbol(FunctionSymbol* fs) {
   FnType ft;
   ft.return_type = fs.return_type;
@@ -219,6 +231,7 @@ struct LoopLabels {
 LoopLabels[MAX_LOOP_STACK] loop_stack;
 int loop_stack_count = 0;
 
+/// Pushes a loop or switch context (`w`/`f`/`d`/`s`) onto the break/continue stack.
 void push_loop(char type, int id) {
   assert(loop_stack_count < MAX_LOOP_STACK, "loop_stack overflow");
   loop_stack[loop_stack_count].type = type;
@@ -226,11 +239,13 @@ void push_loop(char type, int id) {
   loop_stack_count++;
 }
 
+/// Pops the innermost loop or switch context from the break/continue stack.
 void pop_loop() {
   assert(loop_stack_count > 0, "loop_stack underflow");
   loop_stack_count--;
 }
 
+/// Returns the kind character of the innermost enclosing breakable construct.
 char current_break_type() {
   if (loop_stack_count == 0) {
     error("break statement not within loop or switch");
@@ -238,6 +253,7 @@ char current_break_type() {
   return loop_stack[loop_stack_count - 1].type;
 }
 
+/// Returns the label ID of the innermost enclosing breakable construct.
 int current_break_id() {
   if (loop_stack_count == 0) {
     error("break statement not within loop or switch");
@@ -245,6 +261,7 @@ int current_break_id() {
   return loop_stack[loop_stack_count - 1].id;
 }
 
+/// Returns the kind character of the innermost enclosing continuable loop.
 char current_continue_type() {
   for (int i = loop_stack_count - 1; i >= 0; i--) {
     if (loop_stack[i].type != 's') {
@@ -267,6 +284,7 @@ unittest {
   assert(loop_stack_count == 0);
 }
 
+/// Returns the label ID of the innermost enclosing continuable loop.
 int current_continue_id() {
   for (int i = loop_stack_count - 1; i >= 0; i--) {
     if (loop_stack[i].type != 's') {
@@ -323,6 +341,7 @@ bool is_local(const(Token)* ident) {
   return false;
 }
 
+/// Returns true if `ident` is registered in the current function local table.
 bool has_local(const(Token)* ident) {
   for (int i = 0; i < locals_count; i++) {
     if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
@@ -332,6 +351,7 @@ bool has_local(const(Token)* ident) {
   return false;
 }
 
+/// Looks up a local variable type by C-string without debug logging.
 bool get_local_type_silent(const(char)* name, Type* out_type) {
   for (int i = 0; i < locals_count; i++) {
     if (strcmp(locals[i].name, name) == 0) {
@@ -342,6 +362,7 @@ bool get_local_type_silent(const(char)* name, Type* out_type) {
   return false;
 }
 
+/// Returns the mangled global label if `ident` is a `static` local variable, else null.
 const(char)* get_local_static_label(const(Token)* ident) {
   for (int i = 0; i < locals_count; i++) {
     if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
@@ -351,6 +372,7 @@ const(char)* get_local_static_label(const(Token)* ident) {
   return null;
 }
 
+/// Looks up a struct/union member by token name.
 Member* find_member_by_token(StructType* st, const(Token)* ident) {
   for (int i = 0; i < st.members_count; i++) {
     if (strlen(st.members[i].name) == ident.len && strncmp(st.members[i].name, ident.str, ident.len) == 0) {
@@ -406,6 +428,55 @@ void get_local_type(const(Token)* ident, Type* out_type) {
   t.fn_type_id = 0;
   printf("# DEBUG: get_local_type '%.*s' -> DEFAULT 'int'\n", ident.len, ident.str);
   *out_type = t;
+}
+
+// Tracks whether register %ti is 'w' (word) or 'l' (long)
+char[MAX_REG_TYPES] reg_types;
+
+int reg_counter = 0;
+
+/**
+ * Allocates and returns the next temporary register index.
+ */
+int next_reg() {
+  assert(reg_counter < MAX_REG_COUNT, "register counter overflow");
+  return ++reg_counter;
+}
+
+/**
+ * Records the type of a temporary register.
+ */
+void set_reg_type(int reg, char type) {
+  assert(reg < MAX_REG_TYPES, "reg_types write overflow");
+  reg_types[reg] = type;
+}
+
+/**
+ * Retrieves the recorded type of a temporary register.
+ */
+void check_reg(int reg) {
+  assert(reg < MAX_REG_TYPES, "reg_types read overflow");
+}
+
+char get_reg_type(int reg) {
+  check_reg(reg);
+  return reg_types[reg];
+}
+
+/// Resets all mutable codegen state tables (locals, globals, strings, loops).
+void reset_codegen_state() {
+  locals_count = 0;
+  globals_count = 0;
+  string_pool_count = 0;
+  loop_stack_count = 0;
+}
+
+unittest {
+  reset_codegen_state();
+  push_loop('w', 1);
+  assert(loop_stack_count == 1);
+  reset_codegen_state();
+  assert(locals_count == 0 && globals_count == 0 && string_pool_count == 0 && loop_stack_count == 0);
 }
 
 

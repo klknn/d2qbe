@@ -1,3 +1,8 @@
+/**
+ * AST node definitions, type representation, and global symbol tables
+ * (functions, structs/unions, enums/constants, templates, aliases, imports).
+ * Shared across the parser, CTFE interpreter, and QBE code generator.
+ */
 module d2qbe.ast;
 
 import d2qbe.tokenize;
@@ -85,6 +90,7 @@ struct FnType {
 FnType[MAX_FN_TYPES] registered_fn_types;
 int registered_fn_types_count = 0;
 
+/// Registers a function-pointer signature in `registered_fn_types` and returns its 1-based ID.
 int register_fn_type(FnType* ft) {
   assert(registered_fn_types_count < MAX_FN_TYPES, "registered_fn_types overflow");
   registered_fn_types[registered_fn_types_count] = *ft;
@@ -92,6 +98,7 @@ int register_fn_type(FnType* ft) {
   return registered_fn_types_count;
 }
 
+/// Returns the `FnType` descriptor for a 1-based `fn_type_id`, or null if invalid.
 FnType* get_fn_type(int fn_type_id) {
   if (fn_type_id <= 0 || fn_type_id > registered_fn_types_count) {
     return null;
@@ -136,6 +143,7 @@ int registered_aliases_count = 0;
 const(char)*[MAX_MODULES] parsed_modules;
 int parsed_modules_count = 0;
 
+/// Reads an entire source file into a null-terminated heap buffer.
 char* read_file_to_string(const(char)* path) {
   void* f = fopen(path, "r");
   if (!f) return null;
@@ -149,6 +157,7 @@ char* read_file_to_string(const(char)* path) {
   return buf;
 }
 
+/// Returns true if `mod_name` has already been parsed during this compilation.
 bool has_parsed_module(const(char)* mod_name) {
   for (int i = 0; i < parsed_modules_count; i++) {
     if (strcmp(parsed_modules[i], mod_name) == 0) return true;
@@ -156,12 +165,14 @@ bool has_parsed_module(const(char)* mod_name) {
   return false;
 }
 
+/// Marks `mod_name` as parsed to prevent duplicate module imports.
 void register_parsed_module(const(char)* mod_name) {
   if (has_parsed_module(mod_name)) return;
   assert(parsed_modules_count < MAX_MODULES, "parsed_modules overflow");
   parsed_modules[parsed_modules_count++] = mod_name;
 }
 
+/// Resolves a dotted D module name (e.g. `d2qbe.ast`) to a filesystem `.d` path.
 char* resolve_import_filepath(const(char)* mod_name) {
   int len = cast(int) strlen(mod_name);
   char* path = cast(char*) calloc(1, len + 5);
@@ -233,6 +244,7 @@ void register_function(const(char)* name, const(char)* unmangled_name, bool is_e
   registered_functions_count++;
 }
 
+/// Mangles a D function name with its parameter types (or returns it verbatim for `extern(C)`).
 char* mangle_function_name(const(char)* base_name, Type* params_types, int num_params, bool is_extern_c) {
   if (is_extern_c) {
     char* name = cast(char*) calloc(1, strlen(base_name) + 1);
@@ -376,6 +388,7 @@ unittest {
   constants_count = 0;
 }
 
+/// Consumes and returns an identifier token, or aborts with a syntax error.
 Token* expect_ident() {
   Token* tok = consume_ident();
   if (!tok) {
@@ -384,6 +397,7 @@ Token* expect_ident() {
   return tok;
 }
 
+/// Parses and skips an optional top-level `module a.b.c;` declaration.
 void parse_module_decl() {
   if (consume("module")) {
     Token* path = expect_ident();
@@ -405,6 +419,7 @@ void register_type(const(char)* name) {
   known_types[known_types_count++] = name;
 }
 
+/// Returns true if `str[0..len]` is a D type qualifier (`const`, `immutable`, `inout`, `shared`).
 bool is_type_qualifier(const(char)* str, int len) {
   if (len == 5 && strncmp(str, "const", 5) == 0) return true;
   if (len == 9 && strncmp(str, "immutable", 9) == 0) return true;
@@ -413,10 +428,12 @@ bool is_type_qualifier(const(char)* str, int len) {
   return false;
 }
 
+/// Consumes a leading type qualifier token if present.
 bool consume_type_qualifier() {
   return consume("const") || consume("immutable") || consume("inout") || consume("shared");
 }
 
+/// Consumes a storage/visibility/function attribute (`private`, `nothrow`, `@nogc`, etc.) if present.
 bool consume_attr() {
   if (consume("private") || consume("public") || consume("package") ||
       consume("export") || consume("nothrow") || consume("pure")) {
@@ -498,6 +515,7 @@ int target_pointer_size() {
   return target_layout == TargetLayout.Wasm32 ? 4 : 8;
 }
 
+/// Computes the target-aware byte size of `t` (scalars, pointers, slices, arrays, structs/unions).
 int get_type_size(Type* t) {
   if (t.is_slice) {
     return target_pointer_size() * 2;
@@ -550,6 +568,7 @@ int get_type_alignment(Type* t) {
   return 4;
 }
 
+/// Looks up a registered `alias` symbol by name.
 TypeAlias* find_alias(const(char)* name) {
   for (int i = 0; i < registered_aliases_count; i++) {
     if (strcmp(registered_aliases[i].alias_name, name) == 0) {
@@ -559,6 +578,7 @@ TypeAlias* find_alias(const(char)* name) {
   return null;
 }
 
+/// Registers a new `alias name = target;` mapping in `registered_aliases`.
 void register_alias(const(char)* name, Type* target) {
   for (int i = 0; i < registered_aliases_count; i++) {
     if (strcmp(registered_aliases[i].alias_name, name) == 0) {
@@ -569,6 +589,26 @@ void register_alias(const(char)* name, Type* target) {
   registered_aliases[registered_aliases_count].alias_name = name;
   registered_aliases[registered_aliases_count].target_type = *target;
   registered_aliases_count++;
+}
+
+/// Resets all global AST and symbol tables to a clean initial state.
+void reset_ast_state() {
+  init_types();
+  registered_structs_count = 0;
+  registered_functions_count = 0;
+  registered_templates_count = 0;
+  registered_aliases_count = 0;
+  registered_fn_types_count = 0;
+  constants_count = 0;
+  parsed_modules_count = 0;
+}
+
+unittest {
+  reset_ast_state();
+  add_constant("TMP_RESET", 1);
+  assert(constants_count == 1);
+  reset_ast_state();
+  assert(constants_count == 0 && registered_functions_count == 0);
 }
 
 unittest {

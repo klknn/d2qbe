@@ -1,3 +1,8 @@
+/**
+ * Compile-Time Function Execution (CTFE) AST interpreter.
+ * Evaluates constant expressions, `enum` initializers, `static assert`,
+ * `static if`, and `static foreach` bounds during parsing.
+ */
 module d2qbe.ctfe;
 
 import d2qbe.c_declarations;
@@ -38,6 +43,7 @@ bool ctfe_lvalue_var(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   return false;
 }
 
+/// Evaluates an array/pointer indexing expression (`a[i]`) to its CTFE address and type.
 bool ctfe_lvalue_index(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   CtfeValue idx_v;
   if (!ctfe_eval_expr(frame, node.rhs, &idx_v)) return false;
@@ -85,6 +91,7 @@ bool ctfe_lvalue_index(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   return true;
 }
 
+/// Evaluates a struct member access (`s.field`) to its CTFE address and type.
 bool ctfe_lvalue_dot(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   CtfeLValue lhs_lv;
   if (!ctfe_eval_lvalue(frame, node.lhs, &lhs_lv)) return false;
@@ -109,6 +116,7 @@ bool ctfe_lvalue_dot(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   return true;
 }
 
+/// Resolves an lvalue AST node to its underlying CTFE memory address and type.
 bool ctfe_eval_lvalue(CtfeFrame* frame, Node* node, CtfeLValue* out_lval) {
   if (!ctfe_step()) return false;
   if (!node) {
@@ -158,6 +166,7 @@ bool ctfe_eval_dot(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return ctfe_read_mem(lv.addr, &lv.type, out_val);
 }
 
+/// Evaluates an explicit `cast(T) expr` conversion during CTFE.
 bool ctfe_eval_cast(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   CtfeValue inner;
   if (!ctfe_eval_expr(frame, node.lhs, &inner)) return false;
@@ -175,6 +184,7 @@ bool ctfe_eval_cast(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return true;
 }
 
+/// Evaluates prefix or postfix `++`/`--` on a CTFE lvalue.
 bool ctfe_eval_incdec(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   CtfeLValue lv;
   if (!ctfe_eval_lvalue(frame, node.lhs, &lv)) return false;
@@ -193,6 +203,7 @@ bool ctfe_eval_incdec(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return true;
 }
 
+/// Evaluates binary arithmetic, bitwise, shift, and comparison operators in CTFE.
 bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   CtfeValue lhs_v;
   CtfeValue rhs_v;
@@ -237,6 +248,7 @@ bool ctfe_eval_binop(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return true;
 }
 
+/// Invokes a parsed D function or struct method recursively inside CTFE.
 bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   int depth = frame ? frame.depth + 1 : 1;
   int arg_count = 0;
@@ -284,6 +296,7 @@ bool ctfe_eval_funcall(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   return ctfe_call_defun(fn, frame, &node.args, null, null, depth, out_val);
 }
 
+/// Evaluates an arbitrary expression AST node to a `CtfeValue`.
 bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
   if (!ctfe_step()) return false;
   if (!node) { ctfe_make_void(out_val); return true; }
@@ -391,6 +404,7 @@ bool ctfe_exec_var_decl(CtfeFrame* frame, Node* node) {
   return true;
 }
 
+/// Executes a `while` or `do-while` loop statement inside CTFE.
 bool ctfe_exec_while(CtfeFrame* frame, Node* node) {
   while (true) {
     if (!ctfe_step()) return false;
@@ -405,6 +419,7 @@ bool ctfe_exec_while(CtfeFrame* frame, Node* node) {
   return true;
 }
 
+/// Executes a `for` loop statement inside CTFE.
 bool ctfe_exec_for(CtfeFrame* frame, Node* node) {
   int saved_locals = frame.locals_count;
   if (node.begin && !ctfe_exec_stmt(frame, node.begin)) {
@@ -431,6 +446,7 @@ bool ctfe_exec_for(CtfeFrame* frame, Node* node) {
   return true;
 }
 
+/// Executes a `switch` statement with case fallthrough inside CTFE.
 bool ctfe_exec_switch(CtfeFrame* frame, Node* node) {
   CtfeValue sv;
   if (!ctfe_eval_expr(frame, node.lhs, &sv)) return false;
@@ -456,6 +472,7 @@ bool ctfe_exec_switch(CtfeFrame* frame, Node* node) {
   return true;
 }
 
+/// Executes a single statement node in `frame`, propagating return/break/continue flow.
 bool ctfe_exec_stmt(CtfeFrame* frame, Node* node) {
   if (!ctfe_step()) return false;
   if (!node || frame.flow != CtfeFlow.FlowNone) return true;
@@ -567,6 +584,7 @@ bool ctfe_call_defun(Node* fn, CtfeFrame* caller_frame, NodeList* arg_nodes,
   return ok;
 }
 
+/// Attempts to evaluate `node` at compile time, storing the integer result in `out_val`.
 bool ctfe_try_eval(Node* node, int* out_val) {
   ctfe_steps = 0;
   ctfe_failed = false;
@@ -583,6 +601,7 @@ bool ctfe_try_eval(Node* node, int* out_val) {
   return true;
 }
 
+/// Evaluates `node` at compile time or aborts compilation with a CTFE error.
 extern (C) int ctfe_eval_const(Node* node) {
   int val = 0;
   if (!ctfe_try_eval(node, &val)) {
@@ -595,6 +614,7 @@ extern (C) int ctfe_eval_const(Node* node) {
   return val;
 }
 
+/// Resets global compiler tables between CTFE unit tests.
 void ctfe_reset_test_state() {
   init_types();
   registered_structs_count = 0;

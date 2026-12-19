@@ -1,6 +1,12 @@
+/**
+ * Entry point and CLI driver for the d2qbe compiler.
+ * Parses target flags (`-t wasm32`), reads source input, invokes parsing,
+ * and emits QBE IR to stdout.
+ */
 module d2qbe.app;
 
 import d2qbe.codegen_state;
+import d2qbe.codegen_type;
 import d2qbe.codegen;
 import d2qbe.config;
 import d2qbe.ctfe;
@@ -11,6 +17,7 @@ import d2qbe.c_declarations;
 
 extern (C) void* get_stderr();
 
+/// CLI entry point: parses options, tokenizes and parses input, and emits QBE IR.
 extern (C)
 int main(int argc, char** argv) {
   int input_index = 1;
