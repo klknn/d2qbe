@@ -602,7 +602,7 @@ bool ctfe_try_eval(Node* node, int* out_val) {
 }
 
 /// Evaluates `node` at compile time or aborts compilation with a CTFE error.
-extern (C) int ctfe_eval_const(Node* node) {
+int ctfe_eval_const(Node* node) {
   int val = 0;
   if (!ctfe_try_eval(node, &val)) {
     if (ctfe_error_msg[0] != 0) {

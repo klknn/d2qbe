@@ -385,7 +385,7 @@ flowchart LR
 
 ---
 
-### 9.12 Circular Module Imports & Removing Cross-Module `extern (C)` Workarounds
+### 9.12 Circular Module Imports & Removing Cross-Module `extern (C)` Workarounds (Completed)
 * **Motivation**: Currently, `source/d2qbe/parse.d` avoids `import d2qbe.ctfe;` (since `ctfe.d` imports `parse.d`) and instead uses a manual `extern (C) int ctfe_eval_const(Node* node);` prototype so `ldc2` links without D module-name mangling mismatches.
 * **Goal**: Support mutual/circular `import` cycles in `d2qbe` (including self-hosting) by guarding already-imported modules against duplicate parsing/re-entry, then replace cross-module `extern (C)` workarounds like `ctfe_eval_const` with normal D `import`s.
 * **Touch Points**:

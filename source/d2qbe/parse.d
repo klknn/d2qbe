@@ -7,6 +7,7 @@
 module d2qbe.parse;
 
 import d2qbe.ast;
+import d2qbe.ctfe;
 import d2qbe.tokenize;
 import d2qbe.c_declarations;
 import d2qbe.config;
@@ -276,47 +277,6 @@ unittest {
   assert(strcmp(ft.return_type.name, "int") == 0);
 
 }
-
-struct NodeList {
-  NodeList* next;
-  Node* value;
-}
-
-/**
- * Appends a node to the node list.
- * Returns: pointer to the next list node.
- */
-NodeList* push_back(NodeList* nl, Node* v) {
-  nl.value = v;
-  nl.next = cast(NodeList*) calloc(1, NodeList.sizeof);
-  return nl.next;
-}
-
-
-struct Node {
-  NodeKind kind;
-  Node* lhs; Node* rhs;
-  int val; // for NodeKind.NK_num.
-  const(Token)* ident; // for NodeKind.NK_lvar.
-
-  Node* begin; Node* advance; // for for statement.
-  Node* cond; Node* then; Node* else_; // for if/while statement.
-  NodeList statements; // for block/funcdef.
-  NodeList args; // for funcall.
-  const(Token)*[MAX_PARAM_SIZE] params; // for funcdef.
-  
-  // New fields for D types
-  Type type; // for NodeKind.NK_var_decl/gvar_decl
-  Type return_type; // for NodeKind.NK_defun
-  Type[MAX_PARAM_SIZE] params_types; // for NodeKind.NK_defun
-  bool is_decl_only; // for NodeKind.NK_defun
-  bool is_variadic; // for NodeKind.NK_defun
-  bool is_extern_c; // for NodeKind.NK_defun
-  bool is_static; // for static local NodeKind.NK_var_decl
-  char* mangled_name; // for NodeKind.NK_defun
-}
-
-extern (C) int ctfe_eval_const(Node* node);
 
 int eval_const_expr(Node* node) {
   if (!node) {
@@ -2839,14 +2799,6 @@ unittest {
   assert(fs_getref != null && fs_getref.return_type.is_ref && strcmp(fs_getref.return_type.name, "int") == 0);
 }
 
-Node*[MAX_CODE] code;
-int code_count = 0;
-
-void add_to_code(Node* n) {
-  assert(code_count < MAX_CODE - 1, "code array overflow");
-  code[code_count++] = n;
-}
-
 /**
  * Parses the entire program.
  * EBNF: program = (struct_decl | enum_decl | global_decl | defun | untyped_defun)*
@@ -3041,6 +2993,30 @@ unittest {
   
   remove("test_import_module.d");
 
+}
+
+unittest {
+  reset_ast_state();
+  code_count = 0;
+  void* fa = fopen("tmp_circ_a.d", "w");
+  assert(fa != null);
+  fputs("module tmp_circ_a; import tmp_circ_b; int fn_a() { return 1; }", fa);
+  fclose(fa);
+  void* fb = fopen("tmp_circ_b.d", "w");
+  assert(fb != null);
+  fputs("module tmp_circ_b; import tmp_circ_a; int fn_b() { return 2; }", fb);
+  fclose(fb);
+
+  user_input = cast(char*) "module tmp_circ_a; import tmp_circ_b; int fn_a() { return 1; }";
+  token = tokenize(user_input);
+  program();
+  assert(find_function("_D_fn_a") != null);
+  assert(find_function("_D_fn_b") != null);
+
+  remove("tmp_circ_a.d");
+  remove("tmp_circ_b.d");
+  reset_ast_state();
+  code_count = 0;
 }
 
 void program() {

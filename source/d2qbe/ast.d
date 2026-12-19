@@ -397,14 +397,21 @@ Token* expect_ident() {
   return tok;
 }
 
-/// Parses and skips an optional top-level `module a.b.c;` declaration.
+/// Parses an optional top-level `module a.b.c;` declaration and registers it as parsed.
 void parse_module_decl() {
   if (consume("module")) {
-    Token* path = expect_ident();
+    Token* start_tok = expect_ident();
+    Token* last_tok = start_tok;
     while (consume(".")) {
-      expect_ident();
+      last_tok = expect_ident();
     }
     expect(";");
+    int name_len = cast(int) (last_tok.str + last_tok.len - start_tok.str);
+    char* mod_name = cast(char*) calloc(1, name_len + 1);
+    memcpy(mod_name, start_tok.str, name_len);
+    if (!has_parsed_module(mod_name)) {
+      register_parsed_module(mod_name);
+    }
   }
 }
 
@@ -591,6 +598,52 @@ void register_alias(const(char)* name, Type* target) {
   registered_aliases_count++;
 }
 
+struct NodeList {
+  NodeList* next;
+  Node* value;
+}
+
+/**
+ * Appends a node to the node list.
+ * Returns: pointer to the next list node.
+ */
+NodeList* push_back(NodeList* nl, Node* v) {
+  nl.value = v;
+  nl.next = cast(NodeList*) calloc(1, NodeList.sizeof);
+  return nl.next;
+}
+
+struct Node {
+  NodeKind kind;
+  Node* lhs; Node* rhs;
+  int val;
+  const(Token)* ident;
+
+  Node* begin; Node* advance;
+  Node* cond; Node* then; Node* else_;
+  NodeList statements;
+  NodeList args;
+  const(Token)*[MAX_PARAM_SIZE] params;
+
+  Type type;
+  Type return_type;
+  Type[MAX_PARAM_SIZE] params_types;
+  bool is_decl_only;
+  bool is_variadic;
+  bool is_extern_c;
+  bool is_static;
+  char* mangled_name;
+}
+
+Node*[MAX_CODE] code;
+int code_count = 0;
+
+/// Appends a top-level AST node to the global `code[]` array.
+void add_to_code(Node* n) {
+  assert(code_count < MAX_CODE - 1, "code array overflow");
+  code[code_count++] = n;
+}
+
 /// Resets all global AST and symbol tables to a clean initial state.
 void reset_ast_state() {
   init_types();
@@ -601,6 +654,8 @@ void reset_ast_state() {
   registered_fn_types_count = 0;
   constants_count = 0;
   parsed_modules_count = 0;
+  code_count = 0;
+  code[0] = null;
 }
 
 unittest {
