@@ -128,7 +128,11 @@ void parse_alias() {
     }
     TypeSeq* seq = find_type_seq(rhs_name);
     if (seq && is_token(";")) {
-      register_type_seq(alias_name, &seq.items[0], seq.count);
+      if (seq.has_arg_items) {
+        register_arg_seq(alias_name, &seq.arg_items[0], seq.count);
+      } else {
+        register_type_seq(alias_name, &seq.items[0], seq.count);
+      }
       expect(";");
       return;
     }
@@ -945,10 +949,22 @@ Node* parse_static_foreach(bool is_top_level) {
     return block;
   }
 
-  // Mode 2: static foreach ([i,] T; AliasSeq!(...) / TypeSeq)
+  // Mode 2: static foreach ([i,] T; AliasSeq!(...) / TypeSeq / variadic tuple param)
   if (token.kind == TokenKind.TK_identifier) {
     Token* seq_cp = token;
-    char* seq_name = dup_tok_str(consume_ident());
+    Token* seq_tok = consume_ident();
+    TupleParam* tp = find_tuple_param(seq_tok);
+    if (tp && consume(")")) {
+      capture_static_foreach_body(&body_start, &body_end);
+      Node* block = init_static_foreach_block(is_top_level, &stmts);
+      Token* saved_token = token;
+      for (int k = 0; k < tp.count; k++) {
+        Token* et = make_synth_token(TokenKind.TK_identifier, tp.elem_names[k]);
+        run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, et), saved_token, &stmts);
+      }
+      return block;
+    }
+    char* seq_name = dup_tok_str(seq_tok);
     if (is_token("!")) seq_name = resolve_template_instantiation(seq_name);
     TypeSeq* seq = find_type_seq(seq_name);
     if (seq && consume(")")) {
@@ -956,7 +972,10 @@ Node* parse_static_foreach(bool is_top_level) {
       Node* block = init_static_foreach_block(is_top_level, &stmts);
       Token* saved_token = token;
       for (int k = 0; k < seq.count; k++) {
-        run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, type_to_tokens(&seq.items[k])), saved_token, &stmts);
+        Token* item_toks;
+        if (seq.has_arg_items) item_toks = template_arg_to_tokens(&seq.arg_items[k]);
+        else item_toks = type_to_tokens(&seq.items[k]);
+        run_static_foreach_iter(is_top_level, copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, item_toks), saved_token, &stmts);
       }
       return block;
     }
@@ -1035,6 +1054,20 @@ Node* new_node_num(int val) {
 void parse_call_args(Node* call) {
   NodeList* args = &call.args;
   while (!consume(")")) {
+    if (token.kind == TokenKind.TK_identifier && token.next &&
+        (tok_eq(token.next, ",") || tok_eq(token.next, ")"))) {
+      TupleParam* tp = find_tuple_param(token);
+      if (tp) {
+        token = token.next;
+        for (int k = 0; k < tp.count; k++) {
+          Node* ev = new_node(NodeKind.NK_lvar);
+          ev.ident = make_synth_token(TokenKind.TK_identifier, tp.elem_names[k]);
+          args = push_back(args, ev);
+        }
+        consume(",");
+        continue;
+      }
+    }
     args = push_back(args, expr());
     consume(",");
   }
@@ -1103,6 +1136,22 @@ Node* parse_ident_primary(Token* tok) {
   int const_val;
   if (lookup_constant(tok, &const_val)) return new_node_num(const_val);
 
+  TupleParam* tp = find_tuple_param(tok);
+  if (tp) {
+    if (is_token(".") && token.next && token.next.len == 6 && strncmp(token.next.str, "length", 6) == 0) {
+      token = token.next.next;
+      return new_node_num(tp.count);
+    }
+    if (consume("[")) {
+      int tidx = eval_const_expr(expr());
+      expect("]");
+      if (tidx < 0 || tidx >= tp.count) error_at(tok.str, "tuple parameter index out of bounds");
+      Node* ev = new_node(NodeKind.NK_lvar);
+      ev.ident = make_synth_token(TokenKind.TK_identifier, tp.elem_names[tidx]);
+      return ev;
+    }
+  }
+
   Token* final_tok = tok;
   if (is_token("!")) {
     char* base_name = cast(char*) calloc(1, tok.len + 1);
@@ -1113,6 +1162,36 @@ Node* parse_ident_primary(Token* tok) {
     final_tok.str = tmpl_mangled;
     final_tok.len = cast(int) strlen(tmpl_mangled);
     if (lookup_constant(final_tok, &const_val)) return new_node_num(const_val);
+  }
+  TypeSeq* seq = find_type_seq(dup_tok_str(final_tok));
+  if (seq) {
+    if (is_token(".") && token.next && token.next.len == 6 && strncmp(token.next.str, "length", 6) == 0) {
+      token = token.next.next;
+      return new_node_num(seq.count);
+    }
+    if (consume("[")) {
+      int sidx = eval_const_expr(expr());
+      expect("]");
+      if (sidx < 0 || sidx >= seq.count || !seq.has_arg_items) {
+        error_at(final_tok.str, "sequence index out of bounds");
+      }
+      Token* itoks = template_arg_to_tokens(&seq.arg_items[sidx]);
+      Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
+      eof_tok.kind = TokenKind.TK_eof;
+      eof_tok.str = cast(char*) "";
+      if (itoks) {
+        Token* itail = itoks;
+        while (itail.next) itail = itail.next;
+        itail.next = eof_tok;
+      } else {
+        itoks = eof_tok;
+      }
+      Token* saved = token;
+      token = itoks;
+      Node* res = expr();
+      token = saved;
+      return res;
+    }
   }
   Node* node = new_node(NodeKind.NK_lvar);
   if (consume("(")) {
@@ -1277,7 +1356,9 @@ Token* eval_mixin_tokens() {
   }
   TemplateSymbol* tmpl = match_template_overload(base_name, &args[0], arg_count);
   if (!tmpl) error("no matching mixin template for instantiation");
-  Token* toks = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &args[0], arg_count, null);
+  TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
+  int subst_count = prepare_variadic_subst_args(tmpl, &args[0], arg_count, &subst_args[0]);
+  Token* toks = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &subst_args[0], subst_count, null);
   Token* eof_tok = cast(Token*) calloc(1, Token.sizeof);
   eof_tok.kind = TokenKind.TK_eof;
   eof_tok.str = cast(char*) "";
@@ -2935,6 +3016,9 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     i = 1;
   }
   
+  TupleParam[4] pending_tuples;
+  int pending_tuples_count = 0;
+
   while (!consume(")")) {
     if (consume("...")) {
       node.is_variadic = true;
@@ -2944,7 +3028,37 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     assert(i < MAX_PARAM_SIZE);
     consume("scope");
     bool is_param_ref = consume("ref");
-    parse_type(&node.params_types[i]);
+    Type pt;
+    parse_type(&pt);
+    TypeSeq* pseq = null;
+    if (pt.ptr_depth == 0 && pt.array_dims == 0 && !pt.is_slice) {
+      pseq = find_type_seq(pt.name);
+    }
+    if (pseq) {
+      Token* tup_ident = consume_ident();
+      const(char)* tname = "__vargs";
+      if (tup_ident) tname = dup_tok_str(tup_ident);
+      TupleParam tp;
+      tp.name = tname;
+      tp.count = pseq.count;
+      for (int k = 0; k < pseq.count; k++) {
+        assert(i < MAX_PARAM_SIZE);
+        char* ename = cast(char*) calloc(1, 64);
+        snprintf(ename, 64, "__varg_%s_%d", tname, k);
+        node.params_types[i] = pseq.items[k];
+        node.params_types[i].is_ref = is_param_ref;
+        node.params[i] = make_synth_token(TokenKind.TK_identifier, ename);
+        tp.elem_names[k] = ename;
+        tp.elem_types[k] = node.params_types[i];
+        i++;
+      }
+      if (tup_ident && pending_tuples_count < 4) {
+        pending_tuples[pending_tuples_count++] = tp;
+      }
+      consume(",");
+      continue;
+    }
+    node.params_types[i] = pt;
     node.params_types[i].is_ref = is_param_ref;
     node.params[i] = consume_ident();
     i++;
@@ -2995,6 +3109,10 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     node.is_decl_only = true;
   } else {
     reset_parse_locals();
+    for (int tpi = 0; tpi < pending_tuples_count; tpi++) {
+      register_tuple_param(pending_tuples[tpi].name, pending_tuples[tpi].count,
+                           &pending_tuples[tpi].elem_names[0], &pending_tuples[tpi].elem_types[0]);
+    }
     for (int p = 0; p < i; p++) {
       if (node.params[p]) {
         char* pname = cast(char*) calloc(1, node.params[p].len + 1);

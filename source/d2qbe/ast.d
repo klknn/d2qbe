@@ -180,12 +180,33 @@ void add_enum_member(const(char)* enum_name, const(char)* mem_name, int val) {
   ei.member_count++;
 }
 
+enum TemplateArgKind {
+  TA_type,
+  TA_int,
+  TA_float,
+  TA_string,
+  TA_alias,
+}
+
+struct TemplateArg {
+  TemplateArgKind kind;
+  bool is_value;
+  Type type_val;
+  long int_val;
+  double float_val;
+  const(char)* str_val;
+  Token* tok_start;
+  Token* tok_end;
+}
+
 enum MAX_SEQ_ITEMS = 16;
 enum MAX_TYPE_SEQS = 256;
 
 struct TypeSeq {
   const(char)* name;
   Type[MAX_SEQ_ITEMS] items;
+  TemplateArg[MAX_SEQ_ITEMS] arg_items;
+  bool has_arg_items;
   int count;
 }
 
@@ -199,6 +220,7 @@ void register_type_seq(const(char)* name, Type* items, int count) {
   for (int i = 0; i < registered_type_seqs_count; i++) {
     if (strcmp(registered_type_seqs[i].name, name) == 0) {
       registered_type_seqs[i].count = count;
+      registered_type_seqs[i].has_arg_items = false;
       for (int j = 0; j < count; j++) registered_type_seqs[i].items[j] = items[j];
       return;
     }
@@ -206,8 +228,33 @@ void register_type_seq(const(char)* name, Type* items, int count) {
   assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
   registered_type_seqs[registered_type_seqs_count].name = name;
   registered_type_seqs[registered_type_seqs_count].count = count;
+  registered_type_seqs[registered_type_seqs_count].has_arg_items = false;
   for (int j = 0; j < count; j++) registered_type_seqs[registered_type_seqs_count].items[j] = items[j];
   registered_type_seqs_count++;
+}
+
+/// Registers or updates a named compile-time template argument sequence (types, values, and aliases).
+void register_arg_seq(const(char)* name, TemplateArg* args, int count) {
+  if (!name) return;
+  if (count > MAX_SEQ_ITEMS) count = MAX_SEQ_ITEMS;
+  TypeSeq* dst = null;
+  for (int i = 0; i < registered_type_seqs_count; i++) {
+    if (strcmp(registered_type_seqs[i].name, name) == 0) {
+      dst = &registered_type_seqs[i];
+      break;
+    }
+  }
+  if (!dst) {
+    assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
+    dst = &registered_type_seqs[registered_type_seqs_count++];
+    dst.name = name;
+  }
+  dst.count = count;
+  dst.has_arg_items = true;
+  for (int j = 0; j < count; j++) {
+    dst.arg_items[j] = args[j];
+    dst.items[j] = args[j].type_val;
+  }
 }
 
 /// Finds a registered compile-time type sequence by name, or returns `null`.
@@ -282,9 +329,43 @@ int parse_locals_count = 0;
 ParseVar[256] parse_globals;
 int parse_globals_count = 0;
 
-/// Clears parser-tracked local variable types (called at each function entry).
+struct TupleParam {
+  const(char)* name;
+  int count;
+  const(char)*[MAX_SEQ_ITEMS] elem_names;
+  Type[MAX_SEQ_ITEMS] elem_types;
+}
+
+TupleParam[16] parse_tuple_params;
+int parse_tuple_params_count = 0;
+
+/// Clears parser-tracked local variable types and variadic tuple parameters.
 void reset_parse_locals() {
   parse_locals_count = 0;
+  parse_tuple_params_count = 0;
+}
+
+/// Registers an expanded variadic function parameter tuple (e.g. `T args`).
+void register_tuple_param(const(char)* name, int count, const(char)** elem_names, Type* elem_types) {
+  if (!name || parse_tuple_params_count >= 16) return;
+  TupleParam* tp = &parse_tuple_params[parse_tuple_params_count++];
+  tp.name = name;
+  tp.count = count > MAX_SEQ_ITEMS ? MAX_SEQ_ITEMS : count;
+  for (int i = 0; i < tp.count; i++) {
+    tp.elem_names[i] = elem_names[i];
+    tp.elem_types[i] = elem_types[i];
+  }
+}
+
+/// Finds an active variadic tuple parameter by identifier token, or returns `null`.
+TupleParam* find_tuple_param(Token* ident) {
+  if (!ident) return null;
+  for (int i = parse_tuple_params_count - 1; i >= 0; i--) {
+    if (strlen(parse_tuple_params[i].name) == ident.len && strncmp(parse_tuple_params[i].name, ident.str, ident.len) == 0) {
+      return &parse_tuple_params[i];
+    }
+  }
+  return null;
 }
 
 /// Records a local variable's type during parsing (for `typeof(x)` and `__traits(compiles, ...)`).
@@ -335,25 +416,6 @@ bool find_parse_var(const(Token)* ident, Type* out_t) {
     }
   }
   return false;
-}
-
-enum TemplateArgKind {
-  TA_type,
-  TA_int,
-  TA_float,
-  TA_string,
-  TA_alias,
-}
-
-struct TemplateArg {
-  TemplateArgKind kind;
-  bool is_value;
-  Type type_val;
-  long int_val;
-  double float_val;
-  const(char)* str_val;
-  Token* tok_start;
-  Token* tok_end;
 }
 
 struct TemplateSymbol {
@@ -728,6 +790,11 @@ bool is_type_name(const(char)* str, int len) {
   }
   for (int i = 0; i < registered_aliases_count; i++) {
     if (strlen(registered_aliases[i].alias_name) == len && strncmp(registered_aliases[i].alias_name, str, len) == 0) {
+      return true;
+    }
+  }
+  for (int i = 0; i < registered_type_seqs_count; i++) {
+    if (strlen(registered_type_seqs[i].name) == len && strncmp(registered_type_seqs[i].name, str, len) == 0) {
       return true;
     }
   }

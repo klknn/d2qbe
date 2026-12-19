@@ -95,6 +95,59 @@ struct Wrapper(T = int) {
   T val;
 }
 
+// Real variadic templates: AliasSeq, Head, Tail, Count, recursive SumSizes, value seqs, variadic functions
+template AliasSeq(T...) {
+  alias AliasSeq = T;
+}
+
+template Head(T, Rest...) {
+  alias Head = T;
+}
+
+template Tail(T, Rest...) {
+  alias Tail = Rest;
+}
+
+template Count(T...) {
+  enum int Count = T.length;
+}
+
+template SumSizes() {
+  enum int SumSizes = 0;
+}
+
+template SumSizes(T, Rest...) {
+  enum int SumSizes = T.sizeof + SumSizes!Rest;
+}
+
+int sumAll(T...)(T args) {
+  int total = 0;
+  static foreach (i; 0 .. T.length) {
+    total += cast(int) args[i];
+  }
+  return total;
+}
+
+int sumForeach(T...)(T args) {
+  int total = 0;
+  static foreach (a; args) {
+    total += cast(int) a;
+  }
+  return total;
+}
+
+int forwardSum(T...)(T args) {
+  return sumAll!T(args);
+}
+
+int addThree(int a, int b, int c) {
+  return a * 100 + b * 10 + c;
+}
+
+int forwardToFixed(T...)(T args) {
+  return addThree(args);
+}
+
 struct MyTagStruct { int x; }
 union MyTagUnion { int a; float b; }
 
@@ -159,6 +212,35 @@ extern (C) int main() {
   assert(Wrapper!(long).sizeof == 8);
   assert(addOffset!5() == 15);
   assert(addOffset!(5, 20)() == 25);
+
+  // Real variadic templates
+  static assert(Count!() == 0);
+  static assert(Count!(int) == 1);
+  static assert(Count!(int, double, byte) == 3);
+  static assert(is(Head!(double, int, byte) == double));
+  static assert(Tail!(double, int, byte).length == 2);
+  static assert(is(Tail!(double, int, byte)[0] == int));
+  static assert(is(Tail!(double, int, byte)[1] == byte));
+  static assert(SumSizes!() == 0);
+  static assert(SumSizes!(int, double, byte) == 13);
+
+  // Value / mixed AliasSeq
+  alias Nums = AliasSeq!(10, 20, 12);
+  static assert(Nums.length == 3);
+  assert(Nums[0] == 10 && Nums[1] == 20 && Nums[2] == 12);
+  int valSum = 0;
+  static foreach (v; Nums) {
+    valSum += v;
+  }
+  assert(valSum == 42);
+
+  // Variadic function templates
+  assert(sumAll!()() == 0);
+  assert(sumAll!(int, int, int)(10, 20, 12) == 42);
+  assert(sumAll!(int, double, byte)(10, 20.0, cast(byte) 12) == 42);
+  assert(sumForeach!(int, int, int)(5, 15, 22) == 42);
+  assert(forwardSum!(int, int, int)(10, 20, 12) == 42);
+  assert(forwardToFixed!(int, int, int)(1, 2, 3) == 123);
 
   printf("Advanced template tests passed!\n");
   return 0;
