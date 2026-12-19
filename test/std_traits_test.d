@@ -1,4 +1,5 @@
 import core.stdc.stdio;
+import core.stdc.string;
 
 // Core std.traits (-betterC subset) definitions written in standard D
 enum bool isBoolean(T) = is(T == bool);
@@ -33,6 +34,48 @@ enum bool isArray(T) = isStaticArray!T || isDynamicArray!T;
 enum bool isScalarType(T) = __traits(isScalar, T);
 
 enum bool isAggregateType(T) = is(T == struct) || is(T == union);
+
+enum bool isEnumType(T) = is(T == enum);
+
+enum bool isMutable(T) = !is(T == const) && !is(T == immutable) && !is(T == inout);
+
+enum bool isDelegate(T) = is(T == delegate);
+
+enum bool isCallable(T) = is(T == return);
+
+enum bool isFunctionPointer(T) = is(T == return) && !is(T == delegate);
+
+template Unqual(T) {
+  static if (is(T == const(U), U)) alias Unqual = U;
+  else static if (is(T == immutable(U), U)) alias Unqual = U;
+  else static if (is(T == shared(U), U)) alias Unqual = U;
+  else static if (is(T == inout(U), U)) alias Unqual = U;
+  else alias Unqual = T;
+}
+
+template PointerTarget(T) {
+  static if (is(T == U*, U)) alias PointerTarget = U;
+  else alias PointerTarget = void;
+}
+
+template ElementType(T) {
+  static if (is(T == U[], U)) alias ElementType = U;
+  else static if (is(T == U[N], U, size_t N)) alias ElementType = U;
+  else alias ElementType = void;
+}
+
+template ReturnType(T) {
+  static if (is(T R == return)) alias ReturnType = R;
+  else alias ReturnType = void;
+}
+
+alias ConstOf(T) = const(T);
+
+enum Color {
+  Red = 1,
+  Green = 2,
+  Blue = 3,
+}
 
 struct SamplePoint {
   int x;
@@ -103,11 +146,51 @@ static assert(!isArray!(int*));
 static assert(isScalarType!int);
 static assert(isScalarType!double);
 static assert(isScalarType!(int*));
+static assert(isScalarType!Color);
 static assert(!isScalarType!SamplePoint);
 
 static assert(isAggregateType!SamplePoint);
 static assert(isAggregateType!SampleBits);
 static assert(!isAggregateType!int);
+
+static assert(isEnumType!Color);
+static assert(!isEnumType!int);
+static assert(!isEnumType!SamplePoint);
+
+static assert(isMutable!int);
+static assert(isMutable!(const(int)*));
+static assert(!isMutable!(const int));
+static assert(!isMutable!(immutable int));
+static assert(!isMutable!(inout int));
+static assert(is(const int == const));
+static assert(is(immutable double == immutable));
+static assert(is(shared int == shared));
+static assert(!is(int == const));
+
+static assert(is(Unqual!(const int) == int));
+static assert(is(Unqual!(immutable double) == double));
+static assert(is(Unqual!(shared long) == long));
+static assert(is(Unqual!int == int));
+static assert(is(ConstOf!int == const(int)));
+
+static assert(is(PointerTarget!(int*) == int));
+static assert(is(PointerTarget!(double**) == double*));
+static assert(is(ElementType!(int[]) == int));
+static assert(is(ElementType!(double[4]) == double));
+
+static assert(isDelegate!(int delegate(int)));
+static assert(!isDelegate!(int function(int)));
+static assert(!isDelegate!int);
+static assert(isFunctionPointer!(int function(int)));
+static assert(!isFunctionPointer!(int delegate(int)));
+static assert(!isFunctionPointer!int);
+static assert(isCallable!(int function(int)));
+static assert(isCallable!(double delegate(int, int)));
+static assert(!isCallable!int);
+
+static assert(is(ReturnType!(int function(double)) == int));
+static assert(is(ReturnType!(double delegate(int)) == double));
+static assert(is(ReturnType!(SamplePoint* function()) == SamplePoint*));
 
 static assert(__traits(hasMember, SamplePoint, "x"));
 static assert(__traits(hasMember, SamplePoint, "sum"));
@@ -115,6 +198,7 @@ static assert(!__traits(hasMember, SamplePoint, "missing"));
 static assert(__traits(isSame, int*, int*));
 static assert(!__traits(isSame, int*, double*));
 static assert(__traits(isPOD, SamplePoint));
+static assert(!__traits(isAssociativeArray, int));
 
 int classify(T)() if (isIntegral!T) { return 1; }
 int classify(T)() if (isFloatingPoint!T) { return 2; }
@@ -127,6 +211,23 @@ extern (C) int main() {
   assert(classify!(int*)() == 3);
   assert(isArray!(int[4]) == 1);
   assert(isDynamicArray!(int[]) == 1);
+
+  Unqual!(const int) u = 42;
+  u = u + 8;
+  assert(u == 50);
+
+  PointerTarget!(int*) pt = 7;
+  assert(pt == 7);
+
+  ElementType!(double[4]) elem = 3.5;
+  assert(elem == 3.5);
+
+  ReturnType!(int delegate(int)) rv = 99;
+  assert(rv == 99);
+
+  const(char)* sym_name = __traits(identifier, SamplePoint);
+  assert(strcmp(sym_name, "SamplePoint") == 0);
+
   printf("std.traits (-betterC) tests passed!\n");
   return 0;
 }

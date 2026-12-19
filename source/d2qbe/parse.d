@@ -19,15 +19,52 @@ void parse_alias() {
   if (!alias_tok) {
     error_at(token.str, "alias name expected");
   }
+  char* alias_name = cast(char*) calloc(1, alias_tok.len + 1);
+  memcpy(alias_name, alias_tok.str, alias_tok.len);
+
+  if (is_token("(")) {
+    assert(registered_templates_count < MAX_TEMPLATES, "registered_templates overflow");
+    TemplateSymbol* tmpl = &registered_templates[registered_templates_count];
+    tmpl.name = alias_name;
+    parse_template_params(tmpl);
+    parse_template_constraint(tmpl);
+    expect("=");
+    Token* astart = token;
+    int pnest = 0;
+    while (token && token.kind != TokenKind.TK_eof) {
+      if (token.len == 1 && token.str[0] == '(') pnest++;
+      else if (token.len == 1 && token.str[0] == ')') pnest--;
+      else if (pnest == 0 && token.len == 1 && token.str[0] == ';') break;
+      token = token.next;
+    }
+    Token* aend = token;
+    expect(";");
+    Token* kw_tok = make_synth_token(TokenKind.TK_reserved, "alias");
+    Token* nm_tok = make_synth_token(TokenKind.TK_identifier, alias_name);
+    Token* eq_tok = make_synth_token(TokenKind.TK_reserved, "=");
+    Token* semi_tok = make_synth_token(TokenKind.TK_reserved, ";");
+    Token* rhs_tail = null;
+    Token* rhs_head = clone_token_range(astart, aend, &rhs_tail);
+    kw_tok.next = nm_tok;
+    nm_tok.next = eq_tok;
+    if (rhs_head) {
+      eq_tok.next = rhs_head;
+      rhs_tail.next = semi_tok;
+    } else {
+      eq_tok.next = semi_tok;
+    }
+    tmpl.body_start = kw_tok;
+    tmpl.body_end = null;
+    registered_templates_count++;
+    return;
+  }
+
   expect("=");
   Type target_type;
   parse_type(&target_type);
   expect(";");
-  
-  char* alias_name = cast(char*) calloc(1, alias_tok.len + 1);
-  memcpy(alias_name, alias_tok.str, alias_tok.len);
-  
-  register_alias(alias_name, &target_type);
+
+  set_alias(alias_name, &target_type);
 }
 
 unittest {
@@ -71,14 +108,21 @@ void parse_type(Type* out_type) {
   t.is_slice = false;
   t.is_ref = false;
   t.fn_type_id = 0;
+  t.qualifiers = 0;
   for (int i = 0; i < 5; i++) {
     t.array_sizes[i] = 0;
   }
+  int outer_quals = 0;
   bool is_const_paren = false;
-  while (consume_type_qualifier()) {
+  while (is_type_qualifier(token.str, token.len)) {
+    if (consume("const")) outer_quals |= QUAL_CONST;
+    else if (consume("immutable")) outer_quals |= QUAL_IMMUTABLE;
+    else if (consume("shared")) outer_quals |= QUAL_SHARED;
+    else if (consume("inout")) outer_quals |= QUAL_INOUT;
     if (consume("(")) {
       parse_type(&t);
       expect(")");
+      t.qualifiers |= outer_quals;
       is_const_paren = true;
       break;
     }
@@ -115,6 +159,7 @@ void parse_type(Type* out_type) {
       t.array_dims = al.target_type.array_dims;
       t.is_slice = al.target_type.is_slice;
       t.fn_type_id = al.target_type.fn_type_id;
+      t.qualifiers = al.target_type.qualifiers | outer_quals;
       for (int i = 0; i < t.array_dims; i++) {
         t.array_sizes[i] = al.target_type.array_sizes[i];
       }
@@ -123,11 +168,13 @@ void parse_type(Type* out_type) {
       t.ptr_depth = 0;
       t.array_dims = 0;
       t.fn_type_id = 0;
+      t.qualifiers = outer_quals;
     }
   }
   
   while (consume("*")) {
     t.ptr_depth++;
+    if (is_const_paren) t.qualifiers = 0;
   }
   if (is_token("function") || is_token("delegate")) {
     bool is_dg = consume("delegate");
@@ -170,6 +217,7 @@ void parse_type(Type* out_type) {
     }
   }
   while (consume("[")) {
+    if (is_const_paren) t.qualifiers = 0;
     if (consume("]")) {
       t.is_slice = true;
     } else {
@@ -416,10 +464,24 @@ void skip_statement() {
       else if (is_token("}")) nest--;
       token = token.next;
     }
-  } else {
-    while (token.kind != TokenKind.TK_eof && !consume(";")) {
-      token = token.next;
+    return;
+  }
+  if ((is_token("static") && token.next && token.next.len == 2 && strncmp(token.next.str, "if", 2) == 0) ||
+      is_token("if") || is_token("version") || is_token("debug")) {
+    consume("static");
+    if (!consume("if") && !consume("version")) consume("debug");
+    if (is_token("(")) {
+      token = skip_balanced_tokens(token, '(', ')');
+      consume(")");
     }
+    skip_statement();
+    if (consume("else")) {
+      skip_statement();
+    }
+    return;
+  }
+  while (token.kind != TokenKind.TK_eof && !consume(";")) {
+    token = token.next;
   }
 }
 
@@ -772,6 +834,7 @@ bool types_equal(Type* a, Type* b) {
   if (a.is_slice != b.is_slice) return false;
   if (a.array_dims != b.array_dims) return false;
   if (a.fn_type_id != b.fn_type_id) return false;
+  if (a.qualifiers != b.qualifiers) return false;
   for (int i = 0; i < a.array_dims; i++) {
     if (a.array_sizes[i] != b.array_sizes[i]) return false;
   }
@@ -864,6 +927,15 @@ Node* parse_traits_expr() {
     return new_node_num(res);
   }
 
+  if (kind.len == 10 && strncmp(kind.str, "identifier", 10) == 0) {
+    Token* sym_tok = consume_ident();
+    if (!sym_tok) error_at(token.str, "identifier expected in __traits(identifier, ...)");
+    expect(")");
+    Node* snode = new_node(NodeKind.NK_str_literal);
+    snode.ident = sym_tok;
+    return snode;
+  }
+
   Type t;
   parse_type(&t);
   expect(")");
@@ -877,7 +949,8 @@ Node* parse_traits_expr() {
   } else if (kind.len == 10 && strncmp(kind.str, "isUnsigned", 10) == 0) {
     if (is_d_unsigned_type(&t)) res = 1;
   } else if (kind.len == 8 && strncmp(kind.str, "isScalar", 8) == 0) {
-    if (is_d_integral_type(&t) || is_d_floating_type(&t) || t.ptr_depth > 0 || t.fn_type_id > 0) res = 1;
+    if (is_d_integral_type(&t) || is_d_floating_type(&t) || t.ptr_depth > 0 ||
+        (t.fn_type_id > 0 && !is_delegate_type(&t)) || is_registered_enum(t.name)) res = 1;
   } else if (kind.len == 13 && strncmp(kind.str, "isStaticArray", 13) == 0) {
     if (!t.is_slice && t.array_dims > 0) res = 1;
   } else if (kind.len == 5 && strncmp(kind.str, "isPOD", 5) == 0) {
@@ -885,6 +958,19 @@ Node* parse_traits_expr() {
   } else if (kind.len == 10 && strncmp(kind.str, "isZeroInit", 10) == 0) {
     if (!is_d_floating_type(&t) && strcmp(t.name, "char") != 0 &&
         strcmp(t.name, "wchar") != 0 && strcmp(t.name, "dchar") != 0) res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isDelegate", 10) == 0) {
+    if (is_delegate_type(&t) && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isFunction", 10) == 0) {
+    if (t.fn_type_id > 0 && !is_delegate_type(&t) && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
+  } else if (kind.len == 10 && strncmp(kind.str, "isCallable", 10) == 0) {
+    if (t.fn_type_id > 0 && t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0) res = 1;
+  } else if (kind.len == 6 && strncmp(kind.str, "isEnum", 6) == 0) {
+    if (t.ptr_depth == 0 && !t.is_slice && t.array_dims == 0 && t.fn_type_id == 0 && is_registered_enum(t.name)) res = 1;
+  } else if ((kind.len == 18 && strncmp(kind.str, "isAssociativeArray", 18) == 0) ||
+             (kind.len == 15 && strncmp(kind.str, "isAbstractClass", 15) == 0) ||
+             (kind.len == 12 && strncmp(kind.str, "isFinalClass", 12) == 0) ||
+             (kind.len == 8 && strncmp(kind.str, "isNested", 8) == 0)) {
+    res = 0;
   } else {
     error_at(kind.str, "unsupported __traits query");
   }
@@ -918,10 +1004,104 @@ unittest {
   assert(stmt().val == 0);
   user_input = cast(char*) "__traits(isSame, int*, int*);"; token = tokenize(user_input);
   assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isDelegate, int delegate(int));"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isFunction, int function(int));"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(isCallable, int delegate());"; token = tokenize(user_input);
+  assert(stmt().val == 1);
+  user_input = cast(char*) "__traits(identifier, TrPt);"; token = tokenize(user_input);
+  Node* id_node = stmt();
+  assert(id_node.kind == NodeKind.NK_str_literal && id_node.ident.len == 4 && strncmp(id_node.ident.str, "TrPt", 4) == 0);
   reset_ast_state();
 }
 
-/// Parses and evaluates a compile-time `is(...)` type expression (`is(T)`, `is(T == U)`, `is(T : U)`, `is(T == struct/union/function)`).
+/// Returns true if a `,` occurs at paren-depth 0 before the matching `)`.
+bool has_top_level_comma(Token* start) {
+  int depth = 0;
+  for (Token* c = start; c && c.kind != TokenKind.TK_eof; c = c.next) {
+    if (c.len == 1 && c.str[0] == '(') depth++;
+    else if (c.len == 1 && c.str[0] == ')') {
+      if (depth == 0) return false;
+      depth--;
+    } else if (depth == 0 && c.len == 1 && c.str[0] == ',') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Binds a pattern identifier token to `target` as a type alias.
+void bind_is_pattern_alias(Token* id_tok, Type* target) {
+  if (!id_tok) return;
+  char* name = cast(char*) calloc(1, id_tok.len + 1);
+  memcpy(name, id_tok.str, id_tok.len);
+  set_alias(name, target);
+}
+
+/// Evaluates `is(T == <pattern>, <params>)` patterns (qualifier stripping, pointer, slice, static array).
+int eval_is_pattern_match(Type* lhs) {
+  int res = 0;
+  int qbit = 0;
+  if (consume("const")) qbit = QUAL_CONST;
+  else if (consume("immutable")) qbit = QUAL_IMMUTABLE;
+  else if (consume("shared")) qbit = QUAL_SHARED;
+  else if (consume("inout")) qbit = QUAL_INOUT;
+
+  if (qbit != 0) {
+    if (consume("(")) {
+      Token* pat = consume_ident();
+      expect(")");
+      if ((lhs.qualifiers & qbit) != 0) {
+        res = 1;
+        Type stripped = *lhs;
+        stripped.qualifiers = stripped.qualifiers & ~qbit;
+        bind_is_pattern_alias(pat, &stripped);
+      }
+    }
+  } else if (token.kind == TokenKind.TK_identifier) {
+    Token* pat = consume_ident();
+    if (consume("*")) {
+      if (lhs.ptr_depth > 0 && !lhs.is_slice && lhs.array_dims == 0) {
+        res = 1;
+        Type target = *lhs;
+        target.ptr_depth = target.ptr_depth - 1;
+        target.qualifiers = 0;
+        bind_is_pattern_alias(pat, &target);
+      }
+    } else if (consume("[")) {
+      if (consume("]")) {
+        if (lhs.is_slice) {
+          res = 1;
+          Type elem = *lhs;
+          elem.is_slice = false;
+          elem.qualifiers = 0;
+          bind_is_pattern_alias(pat, &elem);
+        }
+      } else {
+        if (!lhs.is_slice && lhs.array_dims > 0) {
+          res = 1;
+          Type elem = *lhs;
+          elem.array_dims = elem.array_dims - 1;
+          elem.qualifiers = 0;
+          bind_is_pattern_alias(pat, &elem);
+        }
+      }
+    }
+  }
+  int depth = 0;
+  while (token && !at_eof()) {
+    if (token.len == 1 && token.str[0] == '(') depth++;
+    else if (token.len == 1 && token.str[0] == ')') {
+      if (depth == 0) break;
+      depth--;
+    }
+    token = token.next;
+  }
+  return res;
+}
+
+/// Parses and evaluates a compile-time `is(...)` type expression (`is(T)`, `is(T == U)`, `is(T : U)`, `is(T == struct/union/enum/function/delegate/const/...)`, and pattern bindings).
 Node* parse_is_expr() {
   expect("(");
   if (!is_type_start(token) && !is_type_qualifier(token.str, token.len)) {
@@ -931,37 +1111,60 @@ Node* parse_is_expr() {
   }
   Type lhs;
   parse_type(&lhs);
-  if (consume(")")) return new_node_num(1);
+
+  Token* bind_id = null;
+  if (token.kind == TokenKind.TK_identifier && !is_token(")") && !is_token("==") && !is_token(":")) {
+    bind_id = consume_ident();
+  }
+  if (consume(")")) {
+    bind_is_pattern_alias(bind_id, &lhs);
+    return new_node_num(1);
+  }
 
   int res = 0;
+  bool bound_special = false;
   if (consume("==")) {
-    if (consume("struct")) {
+    if (consume("return")) {
+      if (lhs.fn_type_id > 0) {
+        FnType* ft = get_fn_type(lhs.fn_type_id);
+        if (ft) {
+          res = 1;
+          bind_is_pattern_alias(bind_id, &ft.return_type);
+          bound_special = true;
+        }
+      }
+    } else if (consume("struct")) {
       StructType* st = null;
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) st = find_struct(lhs.name);
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) st = find_struct(lhs.name);
       if (st && !st.is_union) res = 1;
     } else if (consume("union")) {
       StructType* st = null;
-      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) st = find_struct(lhs.name);
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0) st = find_struct(lhs.name);
       if (st && st.is_union) res = 1;
+    } else if (consume("enum")) {
+      if (lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0 && lhs.fn_type_id == 0 && is_registered_enum(lhs.name)) res = 1;
+    } else if (consume("delegate")) {
+      if (is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
     } else if (consume("function")) {
-      if (lhs.fn_type_id > 0) res = 1;
+      if (lhs.fn_type_id > 0 && !is_delegate_type(&lhs) && lhs.ptr_depth == 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
+    } else if (has_top_level_comma(token)) {
+      res = eval_is_pattern_match(&lhs);
+    } else if (is_token("const") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
+      consume("const");
+      if ((lhs.qualifiers & QUAL_CONST) != 0) res = 1;
+    } else if (is_token("immutable") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
+      consume("immutable");
+      if ((lhs.qualifiers & QUAL_IMMUTABLE) != 0) res = 1;
+    } else if (is_token("shared") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
+      consume("shared");
+      if ((lhs.qualifiers & QUAL_SHARED) != 0) res = 1;
+    } else if (is_token("inout") && token.next && token.next.len == 1 && token.next.str[0] == ')') {
+      consume("inout");
+      if ((lhs.qualifiers & QUAL_INOUT) != 0) res = 1;
     } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
       Type rhs;
       parse_type(&rhs);
       if (types_equal(&lhs, &rhs)) res = 1;
-    } else if (token.kind == TokenKind.TK_identifier && token.next) {
-      // Pattern matching: is(T == U*, U), is(T == U[], U), is(T == U[N], U, size_t N)
-      Token* after = token.next;
-      if (after.len == 1 && after.str[0] == '*') {
-        if (lhs.ptr_depth > 0 && !lhs.is_slice && lhs.array_dims == 0) res = 1;
-      } else if (after.len == 1 && after.str[0] == '[') {
-        if (after.next && after.next.len == 1 && after.next.str[0] == ']') {
-          if (lhs.is_slice) res = 1;
-        } else {
-          if (!lhs.is_slice && lhs.array_dims > 0) res = 1;
-        }
-      }
-      while (token && !at_eof() && !is_token(")")) token = token.next;
     } else {
       while (token && !at_eof() && !is_token(")")) token = token.next;
     }
@@ -977,6 +1180,9 @@ Node* parse_is_expr() {
     }
   } else {
     while (token && !at_eof() && !is_token(")")) token = token.next;
+  }
+  if (res == 1 && bind_id && !bound_special) {
+    bind_is_pattern_alias(bind_id, &lhs);
   }
   expect(")");
   return new_node_num(res);
@@ -2755,34 +2961,79 @@ bool is_type_property_expression(Token* tok) {
   return false;
 }
 
+/// Appends `toks` to the linked list `tail` and returns the new tail.
+Token* append_token_chain(Token* tail, Token* toks) {
+  if (!toks) return tail;
+  if (tail) tail.next = toks;
+  Token* c = toks;
+  while (c.next) c = c.next;
+  return c;
+}
+
+/// Wraps a token list in `qual( ... )`.
+Token* wrap_tokens_qualifier(Token* inner, const(char)* qual) {
+  Token* qt = make_synth_token(TokenKind.TK_reserved, qual);
+  Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
+  Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
+  qt.next = lp;
+  Token* tail = append_token_chain(lp, inner);
+  tail.next = rp;
+  return qt;
+}
+
 Token* type_to_tokens(Type* t) {
-  Token* head = cast(Token*) calloc(1, Token.sizeof);
-  head.kind = TokenKind.TK_identifier;
-  head.str = cast(char*) t.name;
-  head.len = cast(int) strlen(t.name);
-  
-  Token* curr = head;
+  Token* head = null;
+  Token* curr = null;
+
+  if (t.fn_type_id > 0) {
+    FnType* ft = get_fn_type(t.fn_type_id);
+    if (ft) {
+      head = type_to_tokens(&ft.return_type);
+      curr = head;
+      while (curr.next) curr = curr.next;
+      const(char)* kw_str = "function";
+      if (ft.is_delegate) kw_str = "delegate";
+      Token* kw = make_synth_token(TokenKind.TK_reserved, kw_str);
+      Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
+      curr.next = kw;
+      kw.next = lp;
+      curr = lp;
+      for (int i = 0; i < ft.num_params; i++) {
+        if (i > 0) {
+          Token* cm = make_synth_token(TokenKind.TK_reserved, ",");
+          curr.next = cm;
+          curr = cm;
+        }
+        curr = append_token_chain(curr, type_to_tokens(&ft.param_types[i]));
+      }
+      Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
+      curr.next = rp;
+      curr = rp;
+    }
+  }
+  if (!head) {
+    head = cast(Token*) calloc(1, Token.sizeof);
+    head.kind = TokenKind.TK_identifier;
+    head.str = cast(char*) t.name;
+    head.len = cast(int) strlen(t.name);
+    curr = head;
+  }
+
   for (int i = 0; i < t.ptr_depth; i++) {
-    Token* p = cast(Token*) calloc(1, Token.sizeof);
-    p.kind = TokenKind.TK_reserved;
-    p.str = cast(char*) "*";
-    p.len = 1;
+    Token* p = make_synth_token(TokenKind.TK_reserved, "*");
     curr.next = p;
     curr = p;
   }
   for (int i = 0; i < t.array_dims; i++) {
-    Token* ob = cast(Token*) calloc(1, Token.sizeof);
-    ob.kind = TokenKind.TK_reserved;
-    ob.str = cast(char*) "[";
-    ob.len = 1;
+    Token* ob = make_synth_token(TokenKind.TK_reserved, "[");
     curr.next = ob;
     curr = ob;
-    
+
     char[20] buf;
     sprintf(&buf[0], "%d", t.array_sizes[i]);
     char* size_str = cast(char*) calloc(1, strlen(&buf[0]) + 1);
     strcpy(size_str, &buf[0]);
-    
+
     Token* sz = cast(Token*) calloc(1, Token.sizeof);
     sz.kind = TokenKind.TK_num;
     sz.str = size_str;
@@ -2790,11 +3041,8 @@ Token* type_to_tokens(Type* t) {
     sz.val = t.array_sizes[i];
     curr.next = sz;
     curr = sz;
-    
-    Token* cb = cast(Token*) calloc(1, Token.sizeof);
-    cb.kind = TokenKind.TK_reserved;
-    cb.str = cast(char*) "]";
-    cb.len = 1;
+
+    Token* cb = make_synth_token(TokenKind.TK_reserved, "]");
     curr.next = cb;
     curr = cb;
   }
@@ -2805,6 +3053,10 @@ Token* type_to_tokens(Type* t) {
     ob.next = cb;
     curr = cb;
   }
+  if ((t.qualifiers & QUAL_CONST) != 0) head = wrap_tokens_qualifier(head, "const");
+  if ((t.qualifiers & QUAL_IMMUTABLE) != 0) head = wrap_tokens_qualifier(head, "immutable");
+  if ((t.qualifiers & QUAL_SHARED) != 0) head = wrap_tokens_qualifier(head, "shared");
+  if ((t.qualifiers & QUAL_INOUT) != 0) head = wrap_tokens_qualifier(head, "inout");
   return head;
 }
 
@@ -2826,6 +3078,11 @@ int append_mangled_arg(char* dst, int pos, TemplateArg* arg) {
       dst[pos++] = '_';
     }
   }
+  if (arg_type.fn_type_id > 0) {
+    char[20] fbuf;
+    sprintf(&fbuf[0], "_f%d", arg_type.fn_type_id);
+    for (int i = 0; fbuf[i]; i++) dst[pos++] = fbuf[i];
+  }
   for (int i = 0; i < arg_type.ptr_depth; i++) dst[pos++] = 'p';
   if (arg_type.is_slice) dst[pos++] = 's';
   for (int i = 0; i < arg_type.array_dims; i++) {
@@ -2833,6 +3090,14 @@ int append_mangled_arg(char* dst, int pos, TemplateArg* arg) {
     char[20] sz_buf;
     sprintf(&sz_buf[0], "%d", arg_type.array_sizes[i]);
     for (int j = 0; sz_buf[j]; j++) dst[pos++] = sz_buf[j];
+  }
+  if (arg_type.qualifiers != 0) {
+    dst[pos++] = '_';
+    dst[pos++] = 'q';
+    if ((arg_type.qualifiers & QUAL_CONST) != 0) dst[pos++] = 'c';
+    if ((arg_type.qualifiers & QUAL_IMMUTABLE) != 0) dst[pos++] = 'm';
+    if ((arg_type.qualifiers & QUAL_SHARED) != 0) dst[pos++] = 'h';
+    if ((arg_type.qualifiers & QUAL_INOUT) != 0) dst[pos++] = 'o';
   }
   return pos;
 }
@@ -2982,13 +3247,20 @@ int parse_template_args(TemplateArg* args) {
   Token* tok = consume_ident();
   if (!tok) error_at(token.str, "template argument expected");
   args[0].is_value = false;
-  args[0].type_val.name = cast(char*) calloc(1, tok.len + 1);
-  memcpy(cast(char*) args[0].type_val.name, tok.str, tok.len);
-  args[0].type_val.ptr_depth = 0;
-  args[0].type_val.array_dims = 0;
-  args[0].type_val.is_slice = false;
-  args[0].type_val.is_ref = false;
-  args[0].type_val.fn_type_id = 0;
+  char* aname = cast(char*) calloc(1, tok.len + 1);
+  memcpy(aname, tok.str, tok.len);
+  TypeAlias* al = find_alias(aname);
+  if (al) {
+    args[0].type_val = al.target_type;
+  } else {
+    args[0].type_val.name = aname;
+    args[0].type_val.ptr_depth = 0;
+    args[0].type_val.array_dims = 0;
+    args[0].type_val.is_slice = false;
+    args[0].type_val.is_ref = false;
+    args[0].type_val.fn_type_id = 0;
+    args[0].type_val.qualifiers = 0;
+  }
   while (consume("*")) args[0].type_val.ptr_depth++;
   return 1;
 }
@@ -3050,6 +3322,7 @@ char* resolve_template_instantiation(const(char)* base_name) {
   if (!tmpl) error("no matching template overload for instantiation");
 
   char* name = mangle_template_name_args(tmpl.name, &args[0], arg_count);
+  if (find_alias(name) != null) return name;
   if (is_type_name(name, cast(int) strlen(name))) return name;
   if (find_function(name) != null) return name;
   for (int i = 0; i < registered_functions_count; i++) {
@@ -3228,6 +3501,7 @@ void parse_enum() {
   char* name = cast(char*) calloc(1, name_tok.len + 1);
   memcpy(name, name_tok.str, name_tok.len);
   register_type(name);
+  register_enum(name);
   
   expect("{");
   int next_val = 0;

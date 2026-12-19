@@ -218,6 +218,7 @@ int fn_type_from_symbol(FunctionSymbol* fs) {
   ft.return_type = fs.return_type;
   ft.num_params = fs.num_params;
   ft.is_variadic = fs.is_variadic;
+  ft.is_delegate = false;
   for (int i = 0; i < fs.num_params; i++) {
     ft.param_types[i] = fs.params_types[i];
   }

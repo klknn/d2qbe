@@ -72,6 +72,11 @@ enum NodeKind {
   NK_member_delegate, // &obj.method
 }
 
+enum int QUAL_CONST = 1;
+enum int QUAL_IMMUTABLE = 2;
+enum int QUAL_SHARED = 4;
+enum int QUAL_INOUT = 8;
+
 struct Type {
   const(char)* name;
   int ptr_depth;
@@ -80,6 +85,7 @@ struct Type {
   bool is_slice;
   bool is_ref;
   int fn_type_id;
+  int qualifiers;
 }
 
 struct FnType {
@@ -126,6 +132,27 @@ struct StructType {
 
 StructType[MAX_STRUCTS] registered_structs;
 int registered_structs_count = 0;
+
+const(char)*[MAX_STRUCTS] registered_enums;
+int registered_enums_count = 0;
+
+/// Registers a named enum type so `is(T == enum)` can identify it.
+void register_enum(const(char)* name) {
+  for (int i = 0; i < registered_enums_count; i++) {
+    if (strcmp(registered_enums[i], name) == 0) return;
+  }
+  assert(registered_enums_count < MAX_STRUCTS, "registered_enums overflow");
+  registered_enums[registered_enums_count++] = name;
+}
+
+/// Returns true if `name` is a registered named enum type.
+bool is_registered_enum(const(char)* name) {
+  if (!name) return false;
+  for (int i = 0; i < registered_enums_count; i++) {
+    if (strcmp(registered_enums[i], name) == 0) return true;
+  }
+  return false;
+}
 
 struct TemplateArg {
   bool is_value;
@@ -613,6 +640,20 @@ TypeAlias* find_alias(const(char)* name) {
   return null;
 }
 
+/// Registers or updates a type alias (used for scoped `is(...)` pattern bindings).
+void set_alias(const(char)* name, Type* target) {
+  for (int i = 0; i < registered_aliases_count; i++) {
+    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
+      registered_aliases[i].target_type = *target;
+      return;
+    }
+  }
+  assert(registered_aliases_count < MAX_ALIASES, "registered_aliases overflow");
+  registered_aliases[registered_aliases_count].alias_name = name;
+  registered_aliases[registered_aliases_count].target_type = *target;
+  registered_aliases_count++;
+}
+
 /// Registers a new `alias name = target;` mapping in `registered_aliases`.
 void register_alias(const(char)* name, Type* target) {
   for (int i = 0; i < registered_aliases_count; i++) {
@@ -676,6 +717,7 @@ void add_to_code(Node* n) {
 void reset_ast_state() {
   init_types();
   registered_structs_count = 0;
+  registered_enums_count = 0;
   registered_functions_count = 0;
   registered_templates_count = 0;
   registered_aliases_count = 0;
