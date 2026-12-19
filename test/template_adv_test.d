@@ -225,6 +225,34 @@ struct Vec2 {
     if (da > db) return 1;
     return 0;
   }
+  Vec2 opBinaryRight(string op)(int k) {
+    static if (op == "*") return Vec2(k * x, k * y);
+    else return Vec2(k + x, k + y);
+  }
+  T opCast(T)() {
+    return cast(T)(x + y);
+  }
+}
+
+// Slice 5: opIndex / opIndexAssign / opIndexOpAssign / opCall / template ctor
+struct IntArr4 {
+  int[4] buf;
+  int opIndex(int i) { return buf[i]; }
+  void opIndexAssign(int v, int i) { buf[i] = v; }
+  void opIndexOpAssign(string op)(int v, int i) {
+    static if (op == "+") buf[i] += v;
+    else static if (op == "*") buf[i] *= v;
+  }
+}
+
+struct Multiplier {
+  int k;
+  T opCall(T)(T x) { return x * cast(T) k; }
+}
+
+struct FlexNum {
+  int v;
+  this(T)(T x) { v = cast(int) x; }
 }
 
 struct MyTagStruct { int x; }
@@ -386,6 +414,27 @@ extern (C) int main() {
   assert(v2 < v1);
   assert(v1 > v2);
   assert(v2 <= v2);
+
+  // Slice 5: opBinaryRight, opCast, opIndex/Assign/OpAssign, opCall, template ctor
+  Vec2 vscaled = 3 * v2;
+  assert(vscaled.x == 9 && vscaled.y == 12);
+  assert(cast(int) v2 == 7);
+  assert(cast(double) v2 == 7.0);
+
+  IntArr4 ia;
+  ia[1] = 10;
+  ia[1] += 11;
+  ia[1] *= 2;
+  assert(ia[1] == 42);
+
+  Multiplier mul;
+  mul.k = 6;
+  assert(mul(7) == 42);
+  assert(mul(2.5) == 15.0);
+
+  FlexNum fn1 = FlexNum(42);
+  FlexNum fn2 = FlexNum(19.9);
+  assert(fn1.v == 42 && fn2.v == 19);
 
   printf("Advanced template tests passed!\n");
   return 0;
