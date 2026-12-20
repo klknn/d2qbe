@@ -1342,6 +1342,12 @@ void get_dot_expr_type(Node* node, Type* out_type) {
 void get_binop_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
+  t.ptr_depth = 0;
+  t.array_dims = 0;
+  t.is_slice = false;
+  t.is_ref = false;
+  t.fn_type_id = 0;
+  t.qualifiers = 0;
   Type lt;
   get_expr_type(node.lhs, &lt);
   Type rt;

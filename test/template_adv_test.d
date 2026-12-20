@@ -312,7 +312,7 @@ struct PointBox {
   alias pt this;
 }
 
-int opCodeOf(string name) {
+int opCodeOf(const(char)[] name) {
   switch (name) {
     case "add": return 1;
     case "sub": return 2;
@@ -547,6 +547,41 @@ extern (C) int main() {
   assert(opCodeOf("sub") == 2);
   assert(opCodeOf("mul") == 42);
   assert(opCodeOf("other") == -1);
+
+  // Runtime slice == / != and non-null-terminated slice switch
+  const(char)* raw_src = "static_add_sub";
+  const(char)[] s_static = raw_src[0 .. 6];
+  const(char)[] s_add = raw_src[7 .. 10];
+  const(char)[] s_empty = raw_src[0 .. 0];
+  assert(s_static == "static");
+  assert("static" == s_static);
+  assert(s_static != "struct");
+  assert(s_static != "stat");
+  assert(s_static != "static_");
+  assert(s_static == raw_src[0 .. 6]);
+  assert(s_static != s_add);
+  assert(s_empty == "");
+  assert(s_empty == null);
+  assert(s_static != null);
+  assert(opCodeOf(s_add) == 1);
+  assert(opCodeOf(raw_src[11 .. 14]) == 2);
+  assert(opCodeOf(s_static) == -1);
+
+  const(char)[] s_assigned;
+  s_assigned = "hello";
+  assert(s_assigned == "hello");
+  assert(s_assigned != "world");
+
+  int[3] arr_a;
+  arr_a[0] = 10; arr_a[1] = 20; arr_a[2] = 30;
+  int[3] arr_b;
+  arr_b[0] = 10; arr_b[1] = 20; arr_b[2] = 30;
+  int[3] arr_c;
+  arr_c[0] = 10; arr_c[1] = 20; arr_c[2] = 99;
+  assert(arr_a[0 .. 3] == arr_b[0 .. 3]);
+  assert(arr_a[0 .. 3] != arr_c[0 .. 3]);
+  assert(arr_a[0 .. 2] == arr_c[0 .. 2]);
+  assert(arr_a[0 .. 2] != arr_b[0 .. 3]);
 
   printf("Advanced template tests passed!\n");
   return 0;

@@ -203,8 +203,120 @@ int gen_binop(Node* node, const char* binop) {
   return res;
 }
 
+/// Returns a QBE register holding the address of a `{len, ptr}` D slice value.
+int gen_slice_addr(Node* node) {
+  if (node.kind == NodeKind.NK_str_literal) {
+    return emit_str_literal_slice(node);
+  }
+  if (node.kind == NodeKind.NK_slice || node.kind == NodeKind.NK_funcall ||
+      node.kind == NodeKind.NK_ternary) {
+    return gen(node);
+  }
+  return gen_addr(node);
+}
+
+/// Emits QBE IR for runtime slice equality (`==` / `!=`) via length check + `memcmp`.
+int gen_slice_comparison(Node* lhs, Node* rhs, Type* slice_t, bool is_ne) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int id = next_reg();
+
+  // Handle `slice == null` / `slice != null` (null is represented as NK_num with val 0).
+  bool lhs_null = (lhs.kind == NodeKind.NK_num && lhs.val == 0);
+  bool rhs_null = (rhs.kind == NodeKind.NK_num && rhs.val == 0);
+  if (lhs_null || rhs_null) {
+    int s_addr = gen_slice_addr(lhs_null ? rhs : lhs);
+    int s_len = next_reg();
+    printf("  %%t%d =%c load%c %%t%d\n", s_len, at, at, s_addr);
+    set_reg_type(s_len, at);
+    int res = next_reg();
+    const char* cmp_op = is_ne ? "cne" : "ceq";
+    printf("  %%t%d =w %s%c %%t%d, 0\n", res, cmp_op, at, s_len);
+    set_reg_type(res, 'w');
+    return res;
+  }
+
+  int l_addr = gen_slice_addr(lhs);
+  int r_addr = gen_slice_addr(rhs);
+
+  int res_slot = next_reg();
+  printf("  %%t%d =%c alloc4 4\n", res_slot, at);
+  set_reg_type(res_slot, at);
+  printf("  storew %d, %%t%d\n", is_ne ? 1 : 0, res_slot);
+
+  int l_len = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", l_len, at, at, l_addr);
+  set_reg_type(l_len, at);
+  int r_len = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", r_len, at, at, r_addr);
+  set_reg_type(r_len, at);
+
+  int len_eq = next_reg();
+  printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", len_eq, at, l_len, r_len);
+  set_reg_type(len_eq, 'w');
+  printf("  jnz %%t%d, @seq_len_ok_%d, @seq_done_%d\n", len_eq, id, id);
+
+  printf("@seq_len_ok_%d\n", id);
+  int is_zero = next_reg();
+  printf("  %%t%d =w ceq%c %%t%d, 0\n", is_zero, at, l_len);
+  set_reg_type(is_zero, 'w');
+  printf("  jnz %%t%d, @seq_eq_%d, @seq_cmp_%d\n", is_zero, id, id);
+
+  printf("@seq_cmp_%d\n", id);
+  int l_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", l_ptr_off, at, l_addr, psz);
+  set_reg_type(l_ptr_off, at);
+  int l_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", l_ptr, at, at, l_ptr_off);
+  set_reg_type(l_ptr, at);
+
+  int r_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", r_ptr_off, at, r_addr, psz);
+  set_reg_type(r_ptr_off, at);
+  int r_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", r_ptr, at, at, r_ptr_off);
+  set_reg_type(r_ptr, at);
+
+  Type elem_t = *slice_t;
+  elem_t.is_slice = false;
+  int elem_sz = get_type_size(&elem_t);
+  if (elem_sz <= 0) elem_sz = 1;
+  int byte_len = l_len;
+  if (elem_sz > 1) {
+    byte_len = next_reg();
+    printf("  %%t%d =%c mul %%t%d, %d\n", byte_len, at, l_len, elem_sz);
+    set_reg_type(byte_len, at);
+  }
+
+  int mc = next_reg();
+  printf("  %%t%d =w call $memcmp(%c %%t%d, %c %%t%d, %c %%t%d)\n",
+         mc, at, l_ptr, at, r_ptr, at, byte_len);
+  set_reg_type(mc, 'w');
+  int mc_eq = next_reg();
+  printf("  %%t%d =w ceqw %%t%d, 0\n", mc_eq, mc);
+  set_reg_type(mc_eq, 'w');
+  printf("  jnz %%t%d, @seq_eq_%d, @seq_done_%d\n", mc_eq, id, id);
+
+  printf("@seq_eq_%d\n", id);
+  printf("  storew %d, %%t%d\n", is_ne ? 0 : 1, res_slot);
+
+  printf("@seq_done_%d\n", id);
+  int res = next_reg();
+  printf("  %%t%d =w loadw %%t%d\n", res, res_slot);
+  set_reg_type(res, 'w');
+  return res;
+}
+
 /// Emits QBE IR for comparison operators (`<`, `<=`, `==`, `!=`) across signed, unsigned, and float types.
 int gen_comparison(Node* node, const char* op) {
+  Type lt_cmp; get_expr_type(node.lhs, &lt_cmp);
+  Type rt_cmp; get_expr_type(node.rhs, &rt_cmp);
+  if ((lt_cmp.is_slice || rt_cmp.is_slice) &&
+      (strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0)) {
+    Type* st = lt_cmp.is_slice ? &lt_cmp : &rt_cmp;
+    return gen_slice_comparison(node.lhs, node.rhs, st, strcmp(op, "ne") == 0);
+  }
+
   int l = gen(node.lhs);
   int r = gen(node.rhs);
   int res = next_reg();
@@ -217,8 +329,6 @@ int gen_comparison(Node* node, const char* op) {
   else if (l_type == 's' || r_type == 's') comp_type = 's';
   else if (l_type == 'l' || r_type == 'l') comp_type = 'l';
   
-  Type lt_cmp; get_expr_type(node.lhs, &lt_cmp);
-  Type rt_cmp; get_expr_type(node.rhs, &rt_cmp);
   bool is_unsigned_cmp = is_unsigned_arith_type(&lt_cmp) || is_unsigned_arith_type(&rt_cmp);
 
   if (comp_type == 'l') {
@@ -1744,7 +1854,9 @@ int gen_assign(Node* node) {
     if ((lt.ptr_depth == 0 && find_struct(lt.name)) || lt.is_slice) {
       int lhs_addr = gen_addr(node.lhs);
       int rhs_addr;
-      if (node.rhs.kind == NodeKind.NK_slice || node.rhs.kind == NodeKind.NK_ternary || node.rhs.kind == NodeKind.NK_funcall) {
+      if (lt.is_slice) {
+        rhs_addr = gen_slice_addr(node.rhs);
+      } else if (node.rhs.kind == NodeKind.NK_slice || node.rhs.kind == NodeKind.NK_ternary || node.rhs.kind == NodeKind.NK_funcall) {
         rhs_addr = gen(node.rhs);
       } else {
         rhs_addr = gen_addr(node.rhs);
@@ -2067,9 +2179,7 @@ int gen_switch(Node* node) {
     get_expr_type(node.lhs, &cond_t);
     int cond;
     if (cond_t.is_slice) {
-      if (node.lhs.kind == NodeKind.NK_str_literal) cond = emit_str_literal_slice(node.lhs);
-      else if (node.lhs.kind == NodeKind.NK_slice || node.lhs.kind == NodeKind.NK_funcall || node.lhs.kind == NodeKind.NK_ternary) cond = gen(node.lhs);
-      else cond = gen_addr(node.lhs);
+      cond = gen_slice_addr(node.lhs);
     } else {
       cond = gen(node.lhs);
     }
@@ -2106,18 +2216,43 @@ int gen_switch(Node* node) {
         set_reg_type(sreg, at);
         int cmp_res = next_reg();
         if (cond_t.is_slice) {
-          int ptr_off = next_reg();
-          printf("  %%t%d =%c add %%t%d, %d\n", ptr_off, at, cond, target_pointer_size());
-          set_reg_type(ptr_off, at);
-          int sptr = next_reg();
-          printf("  %%t%d =%c load%c %%t%d\n", sptr, at, at, ptr_off);
-          set_reg_type(sptr, at);
-          printf("  %%t%d =w call $strcmp(%c %%t%d, %c %%t%d)\n", cmp_res, at, sptr, at, sreg);
+          int clen = cast(int) strlen(string_pool[sid]);
+          int cid = next_reg();
+          int cslot = next_reg();
+          printf("  %%t%d =%c alloc4 4\n", cslot, at);
+          set_reg_type(cslot, at);
+          printf("  storew 0, %%t%d\n", cslot);
+          int slen = next_reg();
+          printf("  %%t%d =%c load%c %%t%d\n", slen, at, at, cond);
+          set_reg_type(slen, at);
+          int leq = next_reg();
+          printf("  %%t%d =w ceq%c %%t%d, %d\n", leq, at, slen, clen);
+          set_reg_type(leq, 'w');
+          printf("  jnz %%t%d, @sw_mc_%d, @sw_mc_end_%d\n", leq, cid, cid);
+          printf("@sw_mc_%d\n", cid);
+          if (clen == 0) {
+            printf("  storew 1, %%t%d\n", cslot);
+          } else {
+            int ptr_off = next_reg();
+            printf("  %%t%d =%c add %%t%d, %d\n", ptr_off, at, cond, target_pointer_size());
+            set_reg_type(ptr_off, at);
+            int sptr = next_reg();
+            printf("  %%t%d =%c load%c %%t%d\n", sptr, at, at, ptr_off);
+            set_reg_type(sptr, at);
+            printf("  %%t%d =w call $memcmp(%c %%t%d, %c %%t%d, %c %d)\n", cmp_res, at, sptr, at, sreg, at, clen);
+            set_reg_type(cmp_res, 'w');
+            int meq = next_reg();
+            printf("  %%t%d =w ceqw %%t%d, 0\n", meq, cmp_res);
+            set_reg_type(meq, 'w');
+            printf("  storew %%t%d, %%t%d\n", meq, cslot);
+          }
+          printf("@sw_mc_end_%d\n", cid);
+          printf("  %%t%d =w loadw %%t%d\n", comp, cslot);
         } else {
           printf("  %%t%d =w call $strcmp(%c %%t%d, %c %%t%d)\n", cmp_res, at, cond, at, sreg);
+          set_reg_type(cmp_res, 'w');
+          printf("  %%t%d =w ceqw %%t%d, 0\n", comp, cmp_res);
         }
-        set_reg_type(cmp_res, 'w');
-        printf("  %%t%d =w ceqw %%t%d, 0\n", comp, cmp_res);
       } else {
         printf("  %%t%d =w ceqw %%t%d, %d\n", comp, cond, case_vals[i]);
       }
