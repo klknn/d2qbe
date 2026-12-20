@@ -33,8 +33,6 @@ extern (C) void* get_stderr();
 extern (C) void* get_stdin();
 extern (C) void* get_stdout();
 
-alias long = int;
-
 extern (C) void set_wasm4_profile(bool enabled) {}
 extern (C) bool emit_wasm_program(FILE* output) {
   fprintf(get_stderr(), "wasm backend not linked in self-hosted dqbe\n");

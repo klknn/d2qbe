@@ -370,15 +370,15 @@ void load_arg(const char* arg, const char* reg, int type, FILE* f) {
         fprintf(f, "  movd %%eax, %s\n", reg);
       }
     } else if (strncmp(arg, "d_", 2) == 0) {
-      double val = strtod(arg + 2, null);
-      long* bits = cast(long*) &val;
+      double dval = strtod(arg + 2, null);
+      long* dbits = cast(long*) &dval;
       if (target_arch == TargetArch.ARM64) {
         // Temp double constant load
-        fprintf(f, "  ldr x17, =%lld\n", *bits);
+        fprintf(f, "  ldr x17, =%lld\n", *dbits);
         fprintf(f, "  fmov %s, x17\n", reg);
       } else {
         invalidate_cache("%rax");
-        fprintf(f, "  movabsq $%lld, %%rax\n", *bits);
+        fprintf(f, "  movabsq $%lld, %%rax\n", *dbits);
         fprintf(f, "  movq %%rax, %s\n", reg);
       }
     } else {
