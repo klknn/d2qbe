@@ -1030,6 +1030,35 @@ char* instantiate_template_with_args(TemplateSymbol* tmpl, TemplateArg* args, in
   int subst_count = prepare_variadic_subst_args(tmpl, &eff_args[0], eff_count, &subst_args[0]);
   Token* inst_tokens = copy_and_substitute_span(tmpl.body_start, tmpl.body_end, tmpl, &subst_args[0], subst_count, name);
   if (!inst_tokens) return name;
+
+  // Also bind the original variadic parameter name (e.g. `Types`) during instantiation
+  // so `mixin("Types[" ~ ... ~ "] ...")` can reference it directly.
+  const(char)* saved_vparam_name = null;
+  TypeSeq* saved_vparam_prev = null;
+  int saved_vseq_count = registered_type_seqs_count;
+  if (tmpl.is_variadic_param) {
+    int vidx = tmpl.param_count - 1;
+    saved_vparam_name = tmpl.param_names[vidx];
+    TypeSeq* existing = find_type_seq(saved_vparam_name);
+    if (existing) {
+      saved_vparam_prev = alloc_one!TypeSeq();
+      *saved_vparam_prev = *existing;
+    }
+    int vcount = eff_count - vidx;
+    if (vcount > 0) register_arg_seq(saved_vparam_name, &eff_args[vidx], vcount);
+    else register_arg_seq(saved_vparam_name, null, 0);
+  }
+  scope(exit) {
+    if (saved_vparam_name) {
+      if (saved_vparam_prev) {
+        TypeSeq* cur = find_type_seq(saved_vparam_name);
+        if (cur) *cur = *saved_vparam_prev;
+        free(saved_vparam_prev);
+      } else if (registered_type_seqs_count == saved_vseq_count + 1) {
+        registered_type_seqs_count = saved_vseq_count;
+      }
+    }
+  }
   // Preserve caller's local parse scope while instantiating template body declarations
   int saved_locals_count = parse_locals_count;
   ParseVar* saved_locals = null;

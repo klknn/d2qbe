@@ -602,6 +602,16 @@ char* mangle_function_name(const(char)* base_name, Type* params_types, int num_p
       strcat(buf, t.name);
     }
   }
+  int blen = cast(int) strlen(buf);
+  if (blen > 70) {
+    uint h = 216613626;
+    for (int i = 0; i < blen; i++) {
+      h = (h ^ cast(uint) cast(ubyte) buf[i]) * 16777619;
+    }
+    char* sbuf = cast(char*) calloc(1, 76);
+    snprintf(sbuf, 76, "%.58s_h%08x", buf, h);
+    return sbuf;
+  }
   return buf;
 }
 

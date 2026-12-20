@@ -12,26 +12,20 @@ module d2std.sumtype;
 import d2std.typecons;
 
 union SumStorage(Types...) {
-  static foreach (i, T; Types) {
-    static if (i == 0) { T _v0; }
-    static if (i == 1) { T _v1; }
-    static if (i == 2) { T _v2; }
-    static if (i == 3) { T _v3; }
-    static if (i == 4) { T _v4; }
-    static if (i == 5) { T _v5; }
-    static if (i == 6) { T _v6; }
-    static if (i == 7) { T _v7; }
+  static foreach (i; 0 .. Types.length) {
+    mixin("Types[" ~ _d2std_itoa(i) ~ "] _v" ~ _d2std_itoa(i) ~ ";");
   }
 }
 
 struct SumType(Types...) {
+  enum int length = cast(int) Types.length;
   SumStorage!Types _storage;
   int _tag;
 
   static foreach (i, T; Types) {
     this(T v) {
       _tag = i;
-      mixin("_storage._v" ~ _d2std_digit(i) ~ " = v;");
+      mixin("_storage._v" ~ _d2std_itoa(i) ~ " = v;");
     }
   }
 
@@ -52,7 +46,7 @@ struct SumType(Types...) {
     static foreach (i, U; Types) {
       static if (is(T == U)) {
         assert(_tag == i);
-        return mixin("_storage._v" ~ _d2std_digit(i));
+        return mixin("_storage._v" ~ _d2std_itoa(i));
       }
     }
     assert(false);
@@ -62,7 +56,7 @@ struct SumType(Types...) {
     if (_tag != rhs._tag) return false;
     static foreach (i, T; Types) {
       if (_tag == i) {
-        return _d2std_eq!T(mixin("_storage._v" ~ _d2std_digit(i)), mixin("rhs._storage._v" ~ _d2std_digit(i)));
+        return _d2std_eq!T(mixin("_storage._v" ~ _d2std_itoa(i)), mixin("rhs._storage._v" ~ _d2std_itoa(i)));
       }
     }
     return false;
@@ -73,7 +67,7 @@ struct SumType(Types...) {
       if (_tag == i) {
         static foreach (h; handlers) {
           static if (__traits(compiles, h(T.init))) {
-            return h(mixin("_storage._v" ~ _d2std_digit(i)));
+            return h(mixin("_storage._v" ~ _d2std_itoa(i)));
           }
         }
       }
@@ -86,7 +80,7 @@ struct SumType(Types...) {
       if (_tag == i) {
         static foreach (h; handlers) {
           static if (__traits(compiles, h(T.init))) {
-            return h(mixin("_storage._v" ~ _d2std_digit(i)));
+            return h(mixin("_storage._v" ~ _d2std_itoa(i)));
           }
         }
       }
@@ -99,7 +93,7 @@ struct SumType(Types...) {
       if (_tag == i) {
         static foreach (h; handlers) {
           static if (__traits(compiles, h(T.init))) {
-            h(mixin("_storage._v" ~ _d2std_digit(i)));
+            h(mixin("_storage._v" ~ _d2std_itoa(i)));
             return;
           }
         }

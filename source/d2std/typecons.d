@@ -8,15 +8,9 @@
  */
 module d2std.typecons;
 
-string _d2std_digit(int i) {
-  if (i == 0) return "0";
-  if (i == 1) return "1";
-  if (i == 2) return "2";
-  if (i == 3) return "3";
-  if (i == 4) return "4";
-  if (i == 5) return "5";
-  if (i == 6) return "6";
-  return "7";
+string _d2std_itoa(int n) {
+  if (n < 10) return "0123456789"[n .. n + 1];
+  return _d2std_itoa(n / 10) ~ "0123456789"[n % 10 .. n % 10 + 1];
 }
 
 bool _d2std_eq(T)(T a, T b) {
@@ -24,30 +18,21 @@ bool _d2std_eq(T)(T a, T b) {
 }
 
 struct Tuple(Types...) {
-  static foreach (i, T; Types) {
-    static if (i == 0) { T _0; }
-    static if (i == 1) { T _1; }
-    static if (i == 2) { T _2; }
-    static if (i == 3) { T _3; }
-    static if (i == 4) { T _4; }
-    static if (i == 5) { T _5; }
-    static if (i == 6) { T _6; }
-    static if (i == 7) { T _7; }
+  enum int length = cast(int) Types.length;
+
+  static foreach (i; 0 .. Types.length) {
+    mixin("Types[" ~ _d2std_itoa(i) ~ "] _" ~ _d2std_itoa(i) ~ ";");
   }
 
   this(Types args) {
     static foreach (i; 0 .. Types.length) {
-      mixin("_" ~ _d2std_digit(i) ~ " = args[" ~ _d2std_digit(i) ~ "];");
+      mixin("_" ~ _d2std_itoa(i) ~ " = args[" ~ _d2std_itoa(i) ~ "];");
     }
-  }
-
-  int length() {
-    return cast(int) Types.length;
   }
 
   bool opEquals(Tuple!Types rhs) {
     static foreach (i, T; Types) {
-      if (!_d2std_eq!T(mixin("_" ~ _d2std_digit(i)), mixin("rhs._" ~ _d2std_digit(i)))) {
+      if (!_d2std_eq!T(mixin("_" ~ _d2std_itoa(i)), mixin("rhs._" ~ _d2std_itoa(i)))) {
         return false;
       }
     }

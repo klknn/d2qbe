@@ -5,7 +5,7 @@
  */
 module d2qbe.config;
 
-enum MAX_PARAM_SIZE = 10;
+enum MAX_PARAM_SIZE = 20;
 enum MAX_MODULES = 100;
 enum MAX_FUNCTIONS = 1000;
 enum MAX_CONSTANTS = 500;

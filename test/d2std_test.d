@@ -22,11 +22,12 @@ int dispatchHandlers(handlers...)(int x) {
 }
 
 extern (C) int main() {
-  // 1. Tuple!(Types...) and tuple(...) with variadic IFTI
+  // 1. Tuple!(Types...) and tuple(...) with variadic IFTI + static `.length`
   Tuple!(int, double) t1 = Tuple!(int, double)(10, 3.5);
   assert(t1._0 == 10);
   assert(t1._1 == 3.5);
-  assert(t1.length() == 2);
+  static assert(Tuple!(int, double).length == 2);
+  assert(t1.length == 2);
 
   auto t2 = tuple(10, 3.5);
   assert(t1 == t2);
@@ -38,7 +39,12 @@ extern (C) int main() {
   assert(t4._0 == 42);
   assert(t4._1.x == 3 && t4._1.y == 4);
   assert(t4._2 == "ok");
-  assert(t4.length() == 3);
+  assert(t4.length == 3);
+
+  // 10-element Tuple proving zero hardcoding (fields _0 .. _9 generated via mixin + CTFE itoa)
+  auto t10 = tuple(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+  assert(t10.length == 10);
+  assert(t10._0 == 1 && t10._8 == 9 && t10._9 == 10);
 
   // 2. Nullable!T
   Nullable!int n_empty;

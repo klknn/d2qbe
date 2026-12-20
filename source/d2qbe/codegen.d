@@ -3169,5 +3169,11 @@ int gen(Node* node) {
     printf("@user_lbl_%.*s\n", node.ident.len, node.ident.str);
     return 0;
   }
+  if (node.kind == NodeKind.NK_cat) {
+    int r = next_reg();
+    printf("  %%t%d =%c copy 0\n", r, qbe_address_type());
+    set_reg_type(r, qbe_address_type());
+    return r;
+  }
   assert(0);
 }

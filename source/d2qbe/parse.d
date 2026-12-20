@@ -431,6 +431,9 @@ int eval_const_expr(Node* node) {
   if (node.kind == NodeKind.NK_num) {
     return node.val;
   }
+  if (node.kind == NodeKind.NK_cast_) {
+    return eval_const_expr(node.lhs);
+  }
   if (node.kind == NodeKind.NK_add) {
     return eval_const_expr(node.lhs) + eval_const_expr(node.rhs);
   }
@@ -1016,6 +1019,10 @@ Node* parse_type_expr() {
       init_n.type = t;
       return init_n;
     }
+    if (find_type_seq(t.name) != null && tok_eq(token, "length")) {
+      token = token.next;
+      return new_node_num(find_type_seq(t.name).count);
+    }
     if (consume("alignof")) return new_node_num(get_type_alignment(&t));
     if (token.kind == TokenKind.TK_identifier && token.len == 7 && strncmp(token.str, "tupleof", 7) == 0) {
       token = token.next;
@@ -1030,7 +1037,17 @@ Node* parse_type_expr() {
     if (token.kind == TokenKind.TK_identifier && token.len == 6 && strncmp(token.str, "length", 6) == 0) {
       token = token.next;
       TypeSeq* seq = find_type_seq(t.name);
-      return new_node_num(seq ? seq.count : 0);
+      if (seq) return new_node_num(seq.count);
+      if (t.name != null) {
+        char[256] qconst;
+        snprintf(&qconst[0], 256, "%s__length", t.name);
+        Token qtok;
+        qtok.str = &qconst[0];
+        qtok.len = cast(int) strlen(&qconst[0]);
+        int scval = 0;
+        if (lookup_constant(&qtok, &scval)) return new_node_num(scval);
+      }
+      return new_node_num(0);
     }
     error_at(token.str, "unknown type property");
   }
@@ -1068,6 +1085,21 @@ Node* parse_type_expr() {
       Node* init_n = new_node_num(0);
       init_n.type = t;
       return init_n;
+    }
+    if (find_type_seq(t.name) != null && tok_eq(token, "length")) {
+      token = token.next;
+      return new_node_num(find_type_seq(t.name).count);
+    }
+    if (t.name != null && token.kind == TokenKind.TK_identifier) {
+      char[256] qconst;
+      snprintf(&qconst[0], 256, "%s__%.*s", t.name, token.len, token.str);
+      Token qtok;
+      qtok.str = &qconst[0];
+      qtok.len = cast(int) strlen(&qconst[0]);
+      if (lookup_constant(&qtok, &cval)) {
+        token = token.next;
+        return new_node_num(cval);
+      }
     }
     return primary();
   }
@@ -1322,11 +1354,35 @@ Node* parse_postfix(Node* node) {
       Node* dot_node = new_node(NodeKind.NK_dot);
       dot_node.lhs = node;
       dot_node.ident = mem_tok;
-      // Forward through `alias this` if receiver is a struct without this member/method directly
+      // Forward through `alias this` or struct static `enum` constants
       if (!tok_eq(mem_tok, "sizeof") && !tok_eq(mem_tok, "alignof") && !tok_eq(mem_tok, "init")) {
+        if (node.kind == NodeKind.NK_lvar && node.ident && !is_token("(") && !is_token("!")) {
+          char[256] qconst;
+          snprintf(&qconst[0], 256, "%.*s__%.*s", node.ident.len, node.ident.str, mem_tok.len, mem_tok.str);
+          Token qtok;
+          qtok.str = &qconst[0];
+          qtok.len = cast(int) strlen(&qconst[0]);
+          int scval = 0;
+          if (lookup_constant(&qtok, &scval)) {
+            node = new_node_num(scval);
+            continue;
+          }
+        }
         Type at_rt;
         if (infer_expr_type(node, &at_rt) && at_rt.ptr_depth <= 1 && at_rt.array_dims == 0 && !at_rt.is_slice) {
           StructType* at_st = find_struct(at_rt.name);
+          if (at_st && find_member(at_st, mem_tok) == null && !is_token("(") && !is_token("!")) {
+            char[256] qconst;
+            snprintf(&qconst[0], 256, "%s__%.*s", at_st.name, mem_tok.len, mem_tok.str);
+            Token qtok;
+            qtok.str = &qconst[0];
+            qtok.len = cast(int) strlen(&qconst[0]);
+            int scval = 0;
+            if (lookup_constant(&qtok, &scval)) {
+              node = new_node_num(scval);
+              continue;
+            }
+          }
           if (at_st && at_st.alias_this_member != null && find_member(at_st, mem_tok) == null) {
             char[256] mk;
             snprintf(&mk[0], 256, "_D_struct_%s_%.*s", at_st.name, mem_tok.len, mem_tok.str);
@@ -2873,6 +2929,22 @@ void parse_struct_or_union(bool is_union) {
   expect("{");
   while (!consume("}")) {
     while (consume_attr()) {}
+    if (consume("enum")) {
+      if ((is_type_name(token.str, token.len) || is_type_qualifier(token.str, token.len)) &&
+          token.next && token.next.kind == TokenKind.TK_identifier) {
+        Type dummy_et;
+        parse_type(&dummy_et);
+      }
+      Token* ename = expect_ident();
+      expect("=");
+      int eval = eval_const_expr(expr());
+      expect(";");
+      int qsz = cast(int) strlen(name) + ename.len + 4;
+      char* qname = cast(char*) calloc(1, qsz);
+      snprintf(qname, qsz, "%s__%.*s", name, ename.len, ename.str);
+      set_constant(qname, eval);
+      continue;
+    }
     if (consume("mixin")) {
       Token* mix_toks = eval_mixin_tokens();
       expect(";");
