@@ -1609,11 +1609,14 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         else if (strncmp(inst.op, "cgt", 3) == 0) set_op = "seta";
         else if (strncmp(inst.op, "cge", 3) == 0) set_op = "setae";
         
+        invalidate_cache("%rax");
         fprintf(f, "  %s %%al\n", set_op);
         if (need_np_and) {
+          invalidate_cache("%rcx");
           fprintf(f, "  setnp %%cl\n");
           fprintf(f, "  andb %%cl, %%al\n");
         } else if (need_p_or) {
+          invalidate_cache("%rcx");
           fprintf(f, "  setp %%cl\n");
           fprintf(f, "  orb %%cl, %%al\n");
         }
