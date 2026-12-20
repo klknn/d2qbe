@@ -312,6 +312,305 @@ int gen_slice_comparison(Node* lhs, Node* rhs, Type* slice_t, bool is_ne) {
   return res;
 }
 
+/// Emits QBE IR comparing two `{len, ptr}` D slices already stored at `l_addr` and `r_addr`.
+int gen_slice_eq_by_addrs(int l_addr, int r_addr, Type* slice_t) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int id = next_reg();
+
+  int res_slot = next_reg();
+  printf("  %%t%d =%c alloc4 4\n", res_slot, at);
+  set_reg_type(res_slot, at);
+  printf("  storew 0, %%t%d\n", res_slot);
+
+  int l_len = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", l_len, at, at, l_addr);
+  set_reg_type(l_len, at);
+  int r_len = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", r_len, at, at, r_addr);
+  set_reg_type(r_len, at);
+
+  int len_eq = next_reg();
+  printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", len_eq, at, l_len, r_len);
+  set_reg_type(len_eq, 'w');
+  printf("  jnz %%t%d, @sfeq_len_ok_%d, @sfeq_done_%d\n", len_eq, id, id);
+
+  printf("@sfeq_len_ok_%d\n", id);
+  int is_zero = next_reg();
+  printf("  %%t%d =w ceq%c %%t%d, 0\n", is_zero, at, l_len);
+  set_reg_type(is_zero, 'w');
+  printf("  jnz %%t%d, @sfeq_eq_%d, @sfeq_cmp_%d\n", is_zero, id, id);
+
+  printf("@sfeq_cmp_%d\n", id);
+  int l_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", l_ptr_off, at, l_addr, psz);
+  set_reg_type(l_ptr_off, at);
+  int l_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", l_ptr, at, at, l_ptr_off);
+  set_reg_type(l_ptr, at);
+
+  int r_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", r_ptr_off, at, r_addr, psz);
+  set_reg_type(r_ptr_off, at);
+  int r_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", r_ptr, at, at, r_ptr_off);
+  set_reg_type(r_ptr, at);
+
+  Type elem_t = *slice_t;
+  elem_t.is_slice = false;
+  int elem_sz = get_type_size(&elem_t);
+  if (elem_sz <= 0) elem_sz = 1;
+  int byte_len = l_len;
+  if (elem_sz > 1) {
+    byte_len = next_reg();
+    printf("  %%t%d =%c mul %%t%d, %d\n", byte_len, at, l_len, elem_sz);
+    set_reg_type(byte_len, at);
+  }
+
+  int mc = next_reg();
+  printf("  %%t%d =w call $memcmp(%c %%t%d, %c %%t%d, %c %%t%d)\n",
+         mc, at, l_ptr, at, r_ptr, at, byte_len);
+  set_reg_type(mc, 'w');
+  int mc_eq = next_reg();
+  printf("  %%t%d =w ceqw %%t%d, 0\n", mc_eq, mc);
+  set_reg_type(mc_eq, 'w');
+  printf("  jnz %%t%d, @sfeq_eq_%d, @sfeq_done_%d\n", mc_eq, id, id);
+
+  printf("@sfeq_eq_%d\n", id);
+  printf("  storew 1, %%t%d\n", res_slot);
+
+  printf("@sfeq_done_%d\n", id);
+  int res = next_reg();
+  printf("  %%t%d =w loadw %%t%d\n", res, res_slot);
+  set_reg_type(res, 'w');
+  return res;
+}
+
+/// Emits QBE IR comparing two values of type `ft` at addresses `lf_addr` and `rf_addr`.
+int gen_field_eq_by_addrs(int lf_addr, int rf_addr, Type* ft) {
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+
+  if (ft.array_dims > 0) {
+    Type elem_t = *ft;
+    elem_t.array_dims = ft.array_dims - 1;
+    for (int d = 0; d < elem_t.array_dims; d++) elem_t.array_sizes[d] = ft.array_sizes[d + 1];
+    int count = ft.array_sizes[0];
+    int elem_sz = get_type_size(&elem_t);
+    int id = next_reg();
+
+    int res_slot = next_reg();
+    printf("  %%t%d =%c alloc4 4\n", res_slot, at);
+    set_reg_type(res_slot, at);
+    printf("  storew 0, %%t%d\n", res_slot);
+
+    int idx_slot = next_reg();
+    printf("  %%t%d =%c alloc4 4\n", idx_slot, at);
+    set_reg_type(idx_slot, at);
+    printf("  storew 0, %%t%d\n", idx_slot);
+
+    printf("@aeq_cond_%d\n", id);
+    int idx = next_reg();
+    printf("  %%t%d =w loadw %%t%d\n", idx, idx_slot);
+    set_reg_type(idx, 'w');
+    int in_bounds = next_reg();
+    printf("  %%t%d =w csltw %%t%d, %d\n", in_bounds, idx, count);
+    set_reg_type(in_bounds, 'w');
+    printf("  jnz %%t%d, @aeq_body_%d, @aeq_eq_%d\n", in_bounds, id, id);
+
+    printf("@aeq_body_%d\n", id);
+    int off_w = next_reg();
+    printf("  %%t%d =w mul %%t%d, %d\n", off_w, idx, elem_sz);
+    set_reg_type(off_w, 'w');
+    int off = off_w;
+    if (at == 'l') {
+      off = next_reg();
+      printf("  %%t%d =l extsw %%t%d\n", off, off_w);
+      set_reg_type(off, 'l');
+    }
+    int le_addr = next_reg();
+    printf("  %%t%d =%c add %%t%d, %%t%d\n", le_addr, at, lf_addr, off);
+    set_reg_type(le_addr, at);
+    int re_addr = next_reg();
+    printf("  %%t%d =%c add %%t%d, %%t%d\n", re_addr, at, rf_addr, off);
+    set_reg_type(re_addr, at);
+
+    int elem_eq = gen_field_eq_by_addrs(le_addr, re_addr, &elem_t);
+    printf("  jnz %%t%d, @aeq_step_%d, @aeq_done_%d\n", elem_eq, id, id);
+
+    printf("@aeq_step_%d\n", id);
+    int next_idx = next_reg();
+    printf("  %%t%d =w add %%t%d, 1\n", next_idx, idx);
+    set_reg_type(next_idx, 'w');
+    printf("  storew %%t%d, %%t%d\n", next_idx, idx_slot);
+    printf("  jmp @aeq_cond_%d\n", id);
+
+    printf("@aeq_eq_%d\n", id);
+    printf("  storew 1, %%t%d\n", res_slot);
+
+    printf("@aeq_done_%d\n", id);
+    int res = next_reg();
+    printf("  %%t%d =w loadw %%t%d\n", res, res_slot);
+    set_reg_type(res, 'w');
+    return res;
+  }
+
+  if (ft.is_slice) {
+    return gen_slice_eq_by_addrs(lf_addr, rf_addr, ft);
+  }
+
+  if (is_delegate_type(ft)) {
+    int l_ctx = next_reg();
+    printf("  %%t%d =%c load%c %%t%d\n", l_ctx, at, at, lf_addr);
+    set_reg_type(l_ctx, at);
+    int r_ctx = next_reg();
+    printf("  %%t%d =%c load%c %%t%d\n", r_ctx, at, at, rf_addr);
+    set_reg_type(r_ctx, at);
+    int ctx_eq = next_reg();
+    printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", ctx_eq, at, l_ctx, r_ctx);
+    set_reg_type(ctx_eq, 'w');
+
+    int l_fn_off = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", l_fn_off, at, lf_addr, psz);
+    set_reg_type(l_fn_off, at);
+    int r_fn_off = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", r_fn_off, at, rf_addr, psz);
+    set_reg_type(r_fn_off, at);
+    int l_fn = next_reg();
+    printf("  %%t%d =%c load%c %%t%d\n", l_fn, at, at, l_fn_off);
+    set_reg_type(l_fn, at);
+    int r_fn = next_reg();
+    printf("  %%t%d =%c load%c %%t%d\n", r_fn, at, at, r_fn_off);
+    set_reg_type(r_fn, at);
+    int fn_eq = next_reg();
+    printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", fn_eq, at, l_fn, r_fn);
+    set_reg_type(fn_eq, 'w');
+
+    int both = next_reg();
+    printf("  %%t%d =w and %%t%d, %%t%d\n", both, ctx_eq, fn_eq);
+    set_reg_type(both, 'w');
+    return both;
+  }
+
+  if (ft.ptr_depth == 0 && ft.name != null) {
+    StructType* nested = find_struct(ft.name);
+    if (nested) {
+      return gen_struct_eq_by_addrs(lf_addr, rf_addr, nested);
+    }
+  }
+
+  int lv = emit_load(lf_addr, ft);
+  int rv = emit_load(rf_addr, ft);
+  char qt = get_reg_type(lv);
+  int res = next_reg();
+  printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", res, qt, lv, rv);
+  set_reg_type(res, 'w');
+  return res;
+}
+
+/// Finds a registered `opEquals` member function for struct `name`, or returns `null`.
+FunctionSymbol* find_struct_op_equals(const(char)* name) {
+  char[256] op_key;
+  snprintf(&op_key[0], 256, "_D_struct_%s_opEquals", name);
+  for (int i = 0; i < registered_functions_count; i++) {
+    if (strcmp(registered_functions[i].unmangled_name, &op_key[0]) == 0) {
+      return &registered_functions[i];
+    }
+  }
+  return null;
+}
+
+/// Emits QBE IR comparing two structs/unions at `l_addr` and `r_addr` (`opEquals` -> `union` `memcmp` -> memberwise).
+int gen_struct_eq_by_addrs(int l_addr, int r_addr, StructType* st) {
+  char at = qbe_address_type();
+
+  FunctionSymbol* eq_fn = find_struct_op_equals(st.name);
+  if (eq_fn != null) {
+    int op_res = next_reg();
+    printf("  %%t%d =w call $%s(%c %%t%d, %c %%t%d)\n",
+           op_res, eq_fn.name, at, l_addr, at, r_addr);
+    set_reg_type(op_res, 'w');
+    return op_res;
+  }
+
+  if (st.is_union) {
+    int mc = next_reg();
+    printf("  %%t%d =w call $memcmp(%c %%t%d, %c %%t%d, %c %d)\n",
+           mc, at, l_addr, at, r_addr, at, st.size);
+    set_reg_type(mc, 'w');
+    int eq = next_reg();
+    printf("  %%t%d =w ceqw %%t%d, 0\n", eq, mc);
+    set_reg_type(eq, 'w');
+    return eq;
+  }
+
+  if (st.members_count == 0) {
+    int one = next_reg();
+    printf("  %%t%d =w copy 1\n", one);
+    set_reg_type(one, 'w');
+    return one;
+  }
+
+  int id = next_reg();
+  int res_slot = next_reg();
+  printf("  %%t%d =%c alloc4 4\n", res_slot, at);
+  set_reg_type(res_slot, at);
+  printf("  storew 0, %%t%d\n", res_slot);
+
+  for (int j = 0; j < st.members_count; j++) {
+    Member* m = &st.members[j];
+    int lf_addr = l_addr;
+    int rf_addr = r_addr;
+    if (m.offset != 0) {
+      lf_addr = next_reg();
+      printf("  %%t%d =%c add %%t%d, %d\n", lf_addr, at, l_addr, m.offset);
+      set_reg_type(lf_addr, at);
+      rf_addr = next_reg();
+      printf("  %%t%d =%c add %%t%d, %d\n", rf_addr, at, r_addr, m.offset);
+      set_reg_type(rf_addr, at);
+    }
+    int feq = gen_field_eq_by_addrs(lf_addr, rf_addr, &m.type);
+    printf("  jnz %%t%d, @streq_next_%d_%d, @streq_done_%d\n", feq, id, j, id);
+    printf("@streq_next_%d_%d\n", id, j);
+  }
+  printf("  storew 1, %%t%d\n", res_slot);
+
+  printf("@streq_done_%d\n", id);
+  int res = next_reg();
+  printf("  %%t%d =w loadw %%t%d\n", res, res_slot);
+  set_reg_type(res, 'w');
+  return res;
+}
+
+/// Evaluates a struct operand to an address, spilling rvalue returns to a caller-stack temp so RHS evaluation cannot clobber it.
+int gen_struct_addr_safe(Node* node, StructType* st) {
+  if (node.kind == NodeKind.NK_funcall || node.kind == NodeKind.NK_ternary) {
+    int src = gen(node);
+    char at = qbe_address_type();
+    int tmp = next_reg();
+    int sz = st.size > 0 ? st.size : 4;
+    printf("  %%t%d =%c alloc8 %d\n", tmp, at, sz);
+    set_reg_type(tmp, at);
+    copy_struct_members(st.name, tmp, src);
+    return tmp;
+  }
+  return gen_addr(node);
+}
+
+/// Emits QBE IR for default memberwise struct/union `==` / `!=`.
+int gen_struct_comparison(Node* lhs, Node* rhs, StructType* st, bool is_ne) {
+  int l_addr = gen_struct_addr_safe(lhs, st);
+  int r_addr = gen_struct_addr_safe(rhs, st);
+  int eq = gen_struct_eq_by_addrs(l_addr, r_addr, st);
+  if (is_ne) {
+    int neq = next_reg();
+    printf("  %%t%d =w ceqw %%t%d, 0\n", neq, eq);
+    set_reg_type(neq, 'w');
+    return neq;
+  }
+  return eq;
+}
+
 /// Emits QBE IR for comparison operators (`<`, `<=`, `==`, `!=`) across signed, unsigned, and float types.
 int gen_comparison(Node* node, const char* op) {
   Type lt_cmp; get_expr_type(node.lhs, &lt_cmp);
@@ -324,6 +623,15 @@ int gen_comparison(Node* node, const char* op) {
       (strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0)) {
     Type* st = lt_cmp.is_slice ? &lt_cmp : &rt_cmp;
     return gen_slice_comparison(node.lhs, node.rhs, st, strcmp(op, "ne") == 0);
+  }
+  if ((strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0) &&
+      lt_cmp.ptr_depth == 0 && lt_cmp.array_dims == 0 && !lt_cmp.is_slice &&
+      rt_cmp.ptr_depth == 0 && rt_cmp.array_dims == 0 && !rt_cmp.is_slice &&
+      lt_cmp.name != null && rt_cmp.name != null && strcmp(lt_cmp.name, rt_cmp.name) == 0) {
+    StructType* st_cmp = find_struct(lt_cmp.name);
+    if (st_cmp) {
+      return gen_struct_comparison(node.lhs, node.rhs, st_cmp, strcmp(op, "ne") == 0);
+    }
   }
 
   int l = gen(node.lhs);

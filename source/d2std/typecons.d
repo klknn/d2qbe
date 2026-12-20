@@ -13,14 +13,8 @@ string _d2std_itoa(int n) {
   return _d2std_itoa(n / 10) ~ "0123456789"[n % 10 .. n % 10 + 1];
 }
 
-extern(C) int memcmp(const void* a, const void* b, size_t n);
-
 bool _d2std_eq(T)(T a, T b) {
-  static if (is(T == struct) && !__traits(hasMember, T, "opEquals")) {
-    return memcmp(&a, &b, T.sizeof) == 0;
-  } else {
-    return a == b;
-  }
+  return a == b;
 }
 
 struct Tuple(Types...) {
@@ -34,15 +28,6 @@ struct Tuple(Types...) {
     static foreach (i; 0 .. Types.length) {
       mixin("_" ~ _d2std_itoa(i) ~ " = args[" ~ _d2std_itoa(i) ~ "];");
     }
-  }
-
-  bool opEquals(Tuple!Types rhs) {
-    static foreach (i, T; Types) {
-      if (!_d2std_eq!T(mixin("_" ~ _d2std_itoa(i)), mixin("rhs._" ~ _d2std_itoa(i)))) {
-        return false;
-      }
-    }
-    return true;
   }
 }
 
