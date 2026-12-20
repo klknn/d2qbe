@@ -49,6 +49,64 @@ char* dup_tok_str(const(Token)* tok) {
   return s;
 }
 
+/// Singly-linked `Token` list builder with 2-token lookback (`tail`, `prev`).
+struct TokenBuf {
+  Token* head = null;
+  Token* tail = null;
+  Token* prev = null;
+
+  void push(Token* t) {
+    if (!t) return;
+    t.next = null;
+    if (!head) head = t;
+    else tail.next = t;
+    prev = tail;
+    tail = t;
+  }
+
+  void push_list(Token* list) {
+    for (Token* c = list; c; ) {
+      Token* nxt = c.next;
+      this.push(c);
+      c = nxt;
+    }
+  }
+
+  void push_clone(const(Token)* src) {
+    Token* t = cast(Token*) calloc(1, Token.sizeof);
+    t.kind = src.kind;
+    t.str = cast(char*) src.str;
+    t.len = src.len;
+    t.val = src.val;
+    this.push(t);
+  }
+
+  void push_clone_list(const(Token)* list, const(Token)* end = null) {
+    for (const(Token)* c = list; c && c != end; c = c.next) {
+      this.push_clone(c);
+    }
+  }
+
+  void push_synth(TokenKind kind, const(char)* s, int val = 0) {
+    Token* t = cast(Token*) calloc(1, Token.sizeof);
+    t.kind = kind;
+    t.str = cast(char*) s;
+    t.len = cast(int) strlen(s);
+    t.val = val;
+    this.push(t);
+  }
+
+  void push_int(long v) {
+    if (v < 0) {
+      this.push_synth(TokenKind.TK_reserved, "-");
+      v = -v;
+    }
+    char* nstr = cast(char*) calloc(1, 32);
+    snprintf(nstr, 32, "%d", cast(int) v);
+    this.push_synth(TokenKind.TK_num, nstr, cast(int) v);
+  }
+}
+
 Token* token;
 
 /**

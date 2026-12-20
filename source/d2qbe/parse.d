@@ -723,92 +723,30 @@ unittest {
 }
 
 Token* copy_tokens_subst_int(Token* start, Token* end, Token* var_tok, int val) {
-  Token* head = null;
-  Token* prev = null;
+  TokenBuf tb;
   for (Token* curr = start; curr && curr != end; curr = curr.next) {
-    if (curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
-        strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
-      if (val < 0) {
-        Token* neg = alloc_one!Token();
-        neg.kind = TokenKind.TK_reserved;
-        neg.str = cast(char*) "-";
-        neg.len = 1;
-        if (!head) head = neg;
-        if (prev) prev.next = neg;
-        prev = neg;
-      }
-      int abs_val = val < 0 ? -val : val;
-      char[32] buf;
-      snprintf(&buf[0], 32, "%d", abs_val);
-      char* num_str = cast(char*) calloc(1, strlen(&buf[0]) + 1);
-      strcpy(num_str, &buf[0]);
-      Token* nt = alloc_one!Token();
-      nt.kind = TokenKind.TK_num;
-      nt.val = abs_val;
-      nt.str = num_str;
-      nt.len = cast(int) strlen(num_str);
-      if (!head) head = nt;
-      if (prev) prev.next = nt;
-      prev = nt;
+    if (curr.kind == TokenKind.TK_identifier && curr.text() == var_tok.text()) {
+      tb.push_int(val);
     } else {
-      Token* cp = alloc_one!Token();
-      cp.kind = curr.kind;
-      cp.str = curr.str;
-      cp.len = curr.len;
-      cp.val = curr.val;
-      if (!head) head = cp;
-      if (prev) prev.next = cp;
-      prev = cp;
+      tb.push_clone(curr);
     }
   }
-  return head;
+  return tb.head;
 }
 
 /// Copies `[start, end)` substituting optional `idx_tok` with `idx_val` and `var_tok` with `val_tokens`.
 Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_val, Token* var_tok, Token* val_tokens) {
-  Token* head = null;
-  Token* prev = null;
+  TokenBuf tb;
   for (Token* curr = start; curr && curr != end; curr = curr.next) {
-    if (idx_tok && curr.kind == TokenKind.TK_identifier && curr.len == idx_tok.len &&
-        strncmp(curr.str, idx_tok.str, idx_tok.len) == 0) {
-      char[32] buf;
-      snprintf(&buf[0], 32, "%d", idx_val);
-      char* nstr = cast(char*) calloc(1, strlen(&buf[0]) + 1);
-      strcpy(nstr, &buf[0]);
-      Token* nt = alloc_one!Token();
-      nt.kind = TokenKind.TK_num;
-      nt.str = nstr;
-      nt.len = cast(int) strlen(nstr);
-      nt.val = idx_val;
-      if (!head) head = nt;
-      if (prev) prev.next = nt;
-      prev = nt;
-      continue;
+    if (idx_tok && curr.kind == TokenKind.TK_identifier && curr.text() == idx_tok.text()) {
+      tb.push_int(idx_val);
+    } else if (var_tok && curr.kind == TokenKind.TK_identifier && curr.text() == var_tok.text()) {
+      tb.push_clone_list(val_tokens);
+    } else {
+      tb.push_clone(curr);
     }
-    if (var_tok && curr.kind == TokenKind.TK_identifier && curr.len == var_tok.len &&
-        strncmp(curr.str, var_tok.str, var_tok.len) == 0) {
-      for (Token* vt = val_tokens; vt; vt = vt.next) {
-        Token* ct = alloc_one!Token();
-        ct.kind = vt.kind;
-        ct.str = vt.str;
-        ct.len = vt.len;
-        ct.val = vt.val;
-        if (!head) head = ct;
-        if (prev) prev.next = ct;
-        prev = ct;
-      }
-      continue;
-    }
-    Token* nt = alloc_one!Token();
-    nt.kind = curr.kind;
-    nt.str = curr.str;
-    nt.len = curr.len;
-    nt.val = curr.val;
-    if (!head) head = nt;
-    if (prev) prev.next = nt;
-    prev = nt;
   }
-  return head;
+  return tb.head;
 }
 
 /// Captures the body token span `[body_start, body_end)` of a `static foreach`.
@@ -1484,7 +1422,7 @@ Node* parse_postfix(Node* node) {
 
 /// Returns true if `start` begins a lambda literal `(params) => expr` or `(params) { stmts }`.
 bool is_lambda_start(Token* start) {
-  if (!start || start.len != 1 || start.str[0] != '(') return false;
+  if (!start || start.kind != TokenKind.TK_reserved || start.len != 1 || start.str[0] != '(') return false;
   Token* after = skip_balanced_tokens(start, '(', ')');
   if (!after) return false;
   if (after.len == 2 && strncmp(after.str, "=>", 2) == 0) return true;

@@ -289,77 +289,32 @@ Token* wrap_tokens_qualifier(Token* inner, const(char)* qual) {
 }
 
 Token* type_to_tokens(Type* t) {
-  Token* head = null;
-  Token* curr = null;
-
+  TokenBuf tb;
   if (t.fn_type_id > 0) {
     FnType* ft = get_fn_type(t.fn_type_id);
     if (ft) {
-      head = type_to_tokens(&ft.return_type);
-      curr = head;
-      while (curr.next) curr = curr.next;
-      const(char)* kw_str = "function";
-      if (ft.is_delegate) kw_str = "delegate";
-      Token* kw = make_synth_token(TokenKind.TK_reserved, kw_str);
-      Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
-      curr.next = kw;
-      kw.next = lp;
-      curr = lp;
+      tb.push_list(type_to_tokens(&ft.return_type));
+      tb.push_synth(TokenKind.TK_reserved, ft.is_delegate ? "delegate" : "function");
+      tb.push_synth(TokenKind.TK_reserved, "(");
       for (int i = 0; i < ft.num_params; i++) {
-        if (i > 0) {
-          Token* cm = make_synth_token(TokenKind.TK_reserved, ",");
-          curr.next = cm;
-          curr = cm;
-        }
-        curr = append_token_chain(curr, type_to_tokens(&ft.param_types[i]));
+        if (i > 0) tb.push_synth(TokenKind.TK_reserved, ",");
+        tb.push_list(type_to_tokens(&ft.param_types[i]));
       }
-      Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
-      curr.next = rp;
-      curr = rp;
+      tb.push_synth(TokenKind.TK_reserved, ")");
     }
   }
-  if (!head) {
-    head = alloc_one!Token();
-    head.kind = TokenKind.TK_identifier;
-    head.str = cast(char*) t.name;
-    head.len = cast(int) strlen(t.name);
-    curr = head;
-  }
-
-  for (int i = 0; i < t.ptr_depth; i++) {
-    Token* p = make_synth_token(TokenKind.TK_reserved, "*");
-    curr.next = p;
-    curr = p;
-  }
+  if (!tb.head) tb.push_synth(TokenKind.TK_identifier, t.name);
+  for (int i = 0; i < t.ptr_depth; i++) tb.push_synth(TokenKind.TK_reserved, "*");
   for (int i = t.array_dims - 1; i >= 0; i--) {
-    Token* ob = make_synth_token(TokenKind.TK_reserved, "[");
-    curr.next = ob;
-    curr = ob;
-
-    char[20] buf;
-    sprintf(&buf[0], "%d", t.array_sizes[i]);
-    char* size_str = cast(char*) calloc(1, strlen(&buf[0]) + 1);
-    strcpy(size_str, &buf[0]);
-
-    Token* sz = alloc_one!Token();
-    sz.kind = TokenKind.TK_num;
-    sz.str = size_str;
-    sz.len = cast(int) strlen(size_str);
-    sz.val = t.array_sizes[i];
-    curr.next = sz;
-    curr = sz;
-
-    Token* cb = make_synth_token(TokenKind.TK_reserved, "]");
-    curr.next = cb;
-    curr = cb;
+    tb.push_synth(TokenKind.TK_reserved, "[");
+    tb.push_int(t.array_sizes[i]);
+    tb.push_synth(TokenKind.TK_reserved, "]");
   }
   if (t.is_slice) {
-    Token* ob = make_synth_token(TokenKind.TK_reserved, "[");
-    Token* cb = make_synth_token(TokenKind.TK_reserved, "]");
-    curr.next = ob;
-    ob.next = cb;
-    curr = cb;
+    tb.push_synth(TokenKind.TK_reserved, "[");
+    tb.push_synth(TokenKind.TK_reserved, "]");
   }
+  Token* head = tb.head;
   if ((t.qualifiers & QUAL_CONST) != 0) head = wrap_tokens_qualifier(head, "const");
   if ((t.qualifiers & QUAL_IMMUTABLE) != 0) head = wrap_tokens_qualifier(head, "immutable");
   if ((t.qualifiers & QUAL_SHARED) != 0) head = wrap_tokens_qualifier(head, "shared");
@@ -465,196 +420,69 @@ char* mangle_template_name_args(const(char)* tmpl_name, TemplateArg* args, int a
 
 /// Converts a single `TemplateArg` (type, int, float, string, or alias token span) into a fresh token list.
 Token* template_arg_to_tokens(TemplateArg* ma) {
+  TokenBuf tb;
   if (ma.kind == TemplateArgKind.TA_int) {
-    Token* head = null;
-    Token* tail = null;
-    long v = ma.int_val;
-    if (v < 0) {
-      head = make_synth_token(TokenKind.TK_reserved, "-");
-      tail = head;
-      v = -v;
-    }
-    Token* nt = alloc_one!Token();
-    char* nstr = cast(char*) calloc(1, 32);
-    snprintf(nstr, 32, "%d", cast(int) v);
-    nt.kind = TokenKind.TK_num;
-    nt.str = nstr;
-    nt.len = cast(int) strlen(nstr);
-    nt.val = cast(int) v;
-    if (!head) head = nt;
-    else tail.next = nt;
-    return head;
+    tb.push_int(ma.int_val);
+    return tb.head;
   }
   if (ma.kind == TemplateArgKind.TA_float) {
-    Token* head = null;
-    Token* tail = null;
     double fv = ma.float_val;
     if (fv < 0.0) {
-      head = make_synth_token(TokenKind.TK_reserved, "-");
-      tail = head;
+      tb.push_synth(TokenKind.TK_reserved, "-");
       fv = -fv;
     }
     char* fbuf = cast(char*) calloc(1, 32);
     snprintf(fbuf, 32, "%.17g", fv);
-    Token* ft = make_synth_token(TokenKind.TK_float_literal, fbuf);
-    if (!head) head = ft;
-    else tail.next = ft;
-    return head;
+    tb.push_synth(TokenKind.TK_float_literal, fbuf);
+    return tb.head;
   }
   if (ma.kind == TemplateArgKind.TA_string) {
-    const(char)* sstr = ma.str_val;
-    if (!sstr) sstr = "";
-    return make_synth_token(TokenKind.TK_str_literal, sstr);
+    tb.push_synth(TokenKind.TK_str_literal, ma.str_val ? ma.str_val : "");
+    return tb.head;
   }
   if (ma.kind == TemplateArgKind.TA_alias) {
-    Token* tail = null;
-    return clone_token_range(ma.tok_start, ma.tok_end, &tail);
+    tb.push_clone_list(ma.tok_start, ma.tok_end);
+    return tb.head;
   }
   return type_to_tokens(&ma.type_val);
 }
 
 /// Substitutes template parameters and self-name across token span `[start, end)`.
 Token* copy_and_substitute_span(Token* start, Token* end, TemplateSymbol* tmpl, TemplateArg* args, int arg_count, char* mangled_name) {
-  int mangled_len = mangled_name ? cast(int) strlen(mangled_name) : 0;
-  Token* new_head = null;
-  Token* prev = null;
-  Token* prev_prev = null;
-
+  TokenBuf tb;
   for (Token* curr = start; curr && curr != end; curr = curr.next) {
     int matched = -1;
     if (curr.kind == TokenKind.TK_identifier) {
       for (int k = 0; k < tmpl.param_count && k < arg_count; k++) {
-        if (curr.len == strlen(tmpl.param_names[k]) && strncmp(curr.str, tmpl.param_names[k], curr.len) == 0) {
-          matched = k;
-          break;
-        }
+        if (cstr_eq_tok(tmpl.param_names[k], curr)) { matched = k; break; }
       }
     }
     if (matched >= 0) {
       TemplateArg* ma = &args[matched];
-      if (ma.kind == TemplateArgKind.TA_int) {
-        if (ma.int_val < 0) {
-          Token* neg = make_synth_token(TokenKind.TK_reserved, "-");
-          if (!new_head) new_head = neg;
-          if (prev) prev.next = neg;
-          prev_prev = prev;
-          prev = neg;
-        }
-        long abs_v = ma.int_val < 0 ? -ma.int_val : ma.int_val;
-        Token* nt = alloc_one!Token();
-        char* nstr = cast(char*) calloc(1, 32);
-        snprintf(nstr, 32, "%d", cast(int) abs_v);
-        nt.kind = TokenKind.TK_num;
-        nt.str = nstr;
-        nt.len = cast(int) strlen(nstr);
-        nt.val = cast(int) abs_v;
-        if (!new_head) new_head = nt;
-        if (prev) prev.next = nt;
-        prev_prev = prev;
-        prev = nt;
-      } else if (ma.kind == TemplateArgKind.TA_float) {
-        double fv = ma.float_val;
-        if (fv < 0.0) {
-          Token* neg = make_synth_token(TokenKind.TK_reserved, "-");
-          if (!new_head) new_head = neg;
-          if (prev) prev.next = neg;
-          prev_prev = prev;
-          prev = neg;
-          fv = -fv;
-        }
-        char* fbuf = cast(char*) calloc(1, 32);
-        snprintf(fbuf, 32, "%.17g", fv);
-        Token* ft = make_synth_token(TokenKind.TK_float_literal, fbuf);
-        if (!new_head) new_head = ft;
-        if (prev) prev.next = ft;
-        prev_prev = prev;
-        prev = ft;
-      } else if (ma.kind == TemplateArgKind.TA_string) {
-        const(char)* sstr = ma.str_val;
-        if (!sstr) sstr = "";
-        Token* st = make_synth_token(TokenKind.TK_str_literal, sstr);
-        if (!new_head) new_head = st;
-        if (prev) prev.next = st;
-        prev_prev = prev;
-        prev = st;
-      } else if (ma.kind == TemplateArgKind.TA_alias) {
+      Token* repl = template_arg_to_tokens(ma);
+      bool wrap = false;
+      if (ma.kind == TemplateArgKind.TA_alias) {
         bool multi = ma.tok_start && ma.tok_start.next && ma.tok_start.next != ma.tok_end;
-        bool wrap_al = multi && (curr.next && curr.next.len == 1 && curr.next.str[0] == '(');
-        if (wrap_al) {
-          Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
-          if (!new_head) new_head = lp;
-          if (prev) prev.next = lp;
-          prev_prev = prev;
-          prev = lp;
-        }
-        for (Token* ac = ma.tok_start; ac && ac != ma.tok_end; ac = ac.next) {
-          Token* at = alloc_one!Token();
-          at.kind = ac.kind;
-          at.str = ac.str;
-          at.len = ac.len;
-          at.val = ac.val;
-          if (!new_head) new_head = at;
-          if (prev) prev.next = at;
-          prev_prev = prev;
-          prev = at;
-        }
-        if (wrap_al) {
-          Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
-          if (prev) prev.next = rp;
-          prev_prev = prev;
-          prev = rp;
-        }
-      } else {
-        Token* arg_tokens = type_to_tokens(&ma.type_val);
-        bool wrap_parens = prev != null && prev.len == 1 && prev.str[0] == '!' && arg_tokens && arg_tokens.next != null;
-        if (wrap_parens) {
-          Token* lp = make_synth_token(TokenKind.TK_reserved, "(");
-          prev.next = lp;
-          prev_prev = prev;
-          prev = lp;
-        }
-        for (Token* ac = arg_tokens; ac; ac = ac.next) {
-          Token* at = alloc_one!Token();
-          at.kind = ac.kind;
-          at.str = ac.str;
-          at.len = ac.len;
-          at.val = ac.val;
-          if (!new_head) new_head = at;
-          if (prev) prev.next = at;
-          prev_prev = prev;
-          prev = at;
-        }
-        if (wrap_parens) {
-          Token* rp = make_synth_token(TokenKind.TK_reserved, ")");
-          prev.next = rp;
-          prev_prev = prev;
-          prev = rp;
-        }
+        wrap = multi && curr.next && curr.next.text() == "(";
+      } else if (ma.kind == TemplateArgKind.TA_type) {
+        wrap = tb.tail != null && tb.tail.text() == "!" && repl && repl.next != null;
       }
+      if (wrap) tb.push_synth(TokenKind.TK_reserved, "(");
+      tb.push_list(repl);
+      if (wrap) tb.push_synth(TokenKind.TK_reserved, ")");
       continue;
     }
-    Token* p = alloc_one!Token();
-    bool is_traits_kind = prev_prev != null && prev_prev.len == 8 && strncmp(prev_prev.str, "__traits", 8) == 0 &&
-                          prev != null && prev.len == 1 && prev.str[0] == '(';
-    bool is_self_inst = curr.next != null && curr.next.len == 1 && curr.next.str[0] == '!';
+    bool is_traits_kind = tb.prev != null && tb.prev.text() == "__traits" &&
+                          tb.tail != null && tb.tail.text() == "(";
+    bool is_self_inst = curr.next != null && curr.next.text() == "!";
     if (!is_traits_kind && !is_self_inst && mangled_name && curr.kind == TokenKind.TK_identifier &&
-        curr.len == strlen(tmpl.name) && strncmp(curr.str, tmpl.name, curr.len) == 0) {
-      p.kind = TokenKind.TK_identifier;
-      p.str = mangled_name;
-      p.len = mangled_len;
-      p.val = curr.val;
+        cstr_eq_tok(tmpl.name, curr)) {
+      tb.push_synth(TokenKind.TK_identifier, mangled_name, curr.val);
     } else {
-      p.kind = curr.kind;
-      p.str = curr.str;
-      p.len = curr.len;
-      p.val = curr.val;
+      tb.push_clone(curr);
     }
-    if (!new_head) new_head = p;
-    if (prev) prev.next = p;
-    prev_prev = prev;
-    prev = p;
   }
-  return new_head;
+  return tb.head;
 }
 
 /// Evaluates a template's optional `if (...)` constraint under substituted arguments.

@@ -236,20 +236,34 @@ int gen_slice_comparison(Node* lhs, Node* rhs, Type* slice_t, bool is_ne) {
     return res;
   }
 
-  int l_addr = gen_slice_addr(lhs);
-  int r_addr = gen_slice_addr(rhs);
-
   int res_slot = next_reg();
   printf("  %%t%d =%c alloc4 4\n", res_slot, at);
   set_reg_type(res_slot, at);
   printf("  storew %d, %%t%d\n", is_ne ? 1 : 0, res_slot);
 
+  int l_addr = gen_slice_addr(lhs);
+  // Load lhs {len, ptr} into SSA registers before evaluating rhs so a function call
+  // in rhs cannot clobber a stack-returned slice slot from lhs.
   int l_len = next_reg();
   printf("  %%t%d =%c load%c %%t%d\n", l_len, at, at, l_addr);
   set_reg_type(l_len, at);
+  int l_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", l_ptr_off, at, l_addr, psz);
+  set_reg_type(l_ptr_off, at);
+  int l_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", l_ptr, at, at, l_ptr_off);
+  set_reg_type(l_ptr, at);
+
+  int r_addr = gen_slice_addr(rhs);
   int r_len = next_reg();
   printf("  %%t%d =%c load%c %%t%d\n", r_len, at, at, r_addr);
   set_reg_type(r_len, at);
+  int r_ptr_off = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", r_ptr_off, at, r_addr, psz);
+  set_reg_type(r_ptr_off, at);
+  int r_ptr = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", r_ptr, at, at, r_ptr_off);
+  set_reg_type(r_ptr, at);
 
   int len_eq = next_reg();
   printf("  %%t%d =w ceq%c %%t%d, %%t%d\n", len_eq, at, l_len, r_len);
@@ -263,19 +277,6 @@ int gen_slice_comparison(Node* lhs, Node* rhs, Type* slice_t, bool is_ne) {
   printf("  jnz %%t%d, @seq_eq_%d, @seq_cmp_%d\n", is_zero, id, id);
 
   printf("@seq_cmp_%d\n", id);
-  int l_ptr_off = next_reg();
-  printf("  %%t%d =%c add %%t%d, %d\n", l_ptr_off, at, l_addr, psz);
-  set_reg_type(l_ptr_off, at);
-  int l_ptr = next_reg();
-  printf("  %%t%d =%c load%c %%t%d\n", l_ptr, at, at, l_ptr_off);
-  set_reg_type(l_ptr, at);
-
-  int r_ptr_off = next_reg();
-  printf("  %%t%d =%c add %%t%d, %d\n", r_ptr_off, at, r_addr, psz);
-  set_reg_type(r_ptr_off, at);
-  int r_ptr = next_reg();
-  printf("  %%t%d =%c load%c %%t%d\n", r_ptr, at, at, r_ptr_off);
-  set_reg_type(r_ptr, at);
 
   Type elem_t = *slice_t;
   elem_t.is_slice = false;
