@@ -135,6 +135,7 @@ if [ "$?" != 0 ]; then
   exit 1
 fi
 echo "d2std colocated unittests passed under $D2QBE!"
+assert_v2 0 "$(cat test/unpack_test.d)"
 assert_v2 0 "$(cat test/opapply_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
 assert_v2 0 "$(cat test/range_foreach_test.d)"

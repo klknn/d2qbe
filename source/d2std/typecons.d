@@ -13,8 +13,14 @@ string _d2std_itoa(int n) {
   return _d2std_itoa(n / 10) ~ "0123456789"[n % 10 .. n % 10 + 1];
 }
 
+extern(C) int memcmp(const void* a, const void* b, size_t n);
+
 bool _d2std_eq(T)(T a, T b) {
-  return a == b;
+  static if (is(T == struct) && !__traits(hasMember, T, "opEquals")) {
+    return memcmp(&a, &b, T.sizeof) == 0;
+  } else {
+    return a == b;
+  }
 }
 
 struct Tuple(Types...) {

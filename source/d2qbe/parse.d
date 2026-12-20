@@ -2287,6 +2287,226 @@ Token* make_fake_token(const(char)* name) {
   return t;
 }
 
+struct UnpackPattern {
+  bool is_nested = false;
+  bool is_ref = false;
+  Type explicit_type;
+  Token* name_tok = null;
+  UnpackPattern*[16] children;
+  int child_count = 0;
+}
+
+/// Returns true if `token` begins a tuple/struct unpacking declaration:
+/// `auto (a, b) = expr;` or `(int a, double b) = expr;` or `(auto a, b) = expr;`.
+bool is_unpack_decl_start() {
+  if (tok_eq(token, "auto") && token.next && token.next.kind == TokenKind.TK_reserved && tok_eq(token.next, "(")) {
+    Token* after = skip_balanced_tokens(token.next, '(', ')');
+    return after != null && after.kind == TokenKind.TK_reserved && tok_eq(after, "=");
+  }
+  if (token.kind == TokenKind.TK_reserved && tok_eq(token, "(")) {
+    Token* after = skip_balanced_tokens(token, '(', ')');
+    if (!after || after.kind != TokenKind.TK_reserved || !tok_eq(after, "=")) return false;
+    // Distinguish `(int a, double b) = ...` / `(a, b) = ...` from `(x) = 1;`
+    int depth = 0;
+    for (Token* c = token.next; c && c != after; c = c.next) {
+      if (c.kind == TokenKind.TK_reserved && c.len == 1 && c.str[0] == '(') depth++;
+      else if (c.kind == TokenKind.TK_reserved && c.len == 1 && c.str[0] == ')') {
+        if (depth == 0) break;
+        depth--;
+      } else if (depth == 0 && c.kind == TokenKind.TK_reserved && c.len == 1 && c.str[0] == ',') {
+        return true;
+      }
+    }
+    Token* inner = token.next;
+    if (inner && (tok_eq(inner, "auto") || tok_eq(inner, "ref") ||
+                  is_type_name(inner.str, inner.len) || is_type_qualifier(inner.str, inner.len))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Parses a recursive unpacking pattern `(a, (b, c), ref d)` into an `UnpackPattern` tree.
+UnpackPattern* parse_unpack_pattern(bool default_auto) {
+  UnpackPattern* pat = alloc_one!UnpackPattern();
+  pat.is_nested = true;
+  expect("(");
+  while (!consume(")")) {
+    assert(pat.child_count < 16, "too many unpacking bindings");
+    if (is_token("(")) {
+      pat.children[pat.child_count++] = parse_unpack_pattern(default_auto);
+    } else {
+      UnpackPattern* leaf = alloc_one!UnpackPattern();
+      leaf.is_ref = consume("ref");
+      if (consume("auto")) {
+        leaf.explicit_type.name = null;
+      } else if (is_type_name(token.str, token.len) || is_type_qualifier(token.str, token.len) || is_type_start(token)) {
+        Token* cp = token;
+        Type t;
+        parse_type(&t);
+        if (token.kind == TokenKind.TK_identifier && token.next &&
+            (tok_eq(token.next, ",") || tok_eq(token.next, ")"))) {
+          leaf.explicit_type = t;
+        } else {
+          token = cp;
+        }
+      }
+      leaf.name_tok = expect_ident();
+      pat.children[pat.child_count++] = leaf;
+    }
+    consume(",");
+  }
+  return pat;
+}
+
+bool unpack_has_ref(UnpackPattern* pat) {
+  if (!pat) return false;
+  if (!pat.is_nested) return pat.is_ref;
+  for (int i = 0; i < pat.child_count; i++) {
+    if (unpack_has_ref(pat.children[i])) return true;
+  }
+  return false;
+}
+
+/// Emits desugared `NK_var_decl` statements unpacking `src_expr` (of type `src_t`) into `pat`.
+void emit_unpack_stmts(UnpackPattern* pat, Node* src_expr, Type* src_t, NodeList** stmts_tail) {
+  Node* base_expr = src_expr;
+  bool keep_direct = (src_expr.kind == NodeKind.NK_lvar || src_expr.kind == NodeKind.NK_dot ||
+                      src_expr.kind == NodeKind.NK_index || src_expr.kind == NodeKind.NK_deref);
+  if (!keep_direct) {
+    char* tmp_name = make_unique_name("__unpack");
+    Token* tmp_tok = make_fake_token(tmp_name);
+    Node* tmp_decl = new_node(NodeKind.NK_var_decl);
+    tmp_decl.type = *src_t;
+    tmp_decl.ident = tmp_tok;
+    tmp_decl.lhs = src_expr;
+    *stmts_tail = push_back(*stmts_tail, tmp_decl);
+    register_parse_local(tmp_name, src_t);
+    base_expr = new_node(NodeKind.NK_lvar);
+    base_expr.ident = tmp_tok;
+  }
+
+  if (src_t.array_dims > 0) {
+    if (pat.child_count != src_t.array_sizes[0]) {
+      error("unpacking element count does not match static array length");
+    }
+    Type elem_t = *src_t;
+    elem_t.array_dims = src_t.array_dims - 1;
+    for (int d = 0; d < elem_t.array_dims; d++) elem_t.array_sizes[d] = src_t.array_sizes[d + 1];
+    for (int j = 0; j < pat.child_count; j++) {
+      UnpackPattern* ch = pat.children[j];
+      Node* idx = new_node(NodeKind.NK_index);
+      idx.lhs = base_expr;
+      idx.rhs = new_node_num(j);
+      if (ch.is_nested) {
+        emit_unpack_stmts(ch, idx, &elem_t, stmts_tail);
+      } else if (!tok_eq(ch.name_tok, "_")) {
+        Type bt = ch.explicit_type.name != null ? ch.explicit_type : elem_t;
+        bt.is_ref = ch.is_ref;
+        Node* decl = new_node(NodeKind.NK_var_decl);
+        decl.type = bt;
+        decl.ident = ch.name_tok;
+        if (ch.is_ref) {
+          Node* addr_n = new_node(NodeKind.NK_addr);
+          addr_n.lhs = idx;
+          decl.lhs = addr_n;
+        } else {
+          decl.lhs = idx;
+        }
+        *stmts_tail = push_back(*stmts_tail, decl);
+        register_parse_local(dup_tok_str(ch.name_tok), &bt);
+      }
+    }
+    return;
+  }
+
+  StructType* st = (src_t.ptr_depth == 0 && !src_t.is_slice && src_t.name != null) ? find_struct(src_t.name) : null;
+  if (!st) error("unpacking requires a struct, Tuple, or static array");
+  if (pat.child_count != st.members_count) {
+    error("unpacking element count does not match struct/Tuple field count");
+  }
+  for (int j = 0; j < pat.child_count; j++) {
+    UnpackPattern* ch = pat.children[j];
+    Member* m = &st.members[j];
+    Node* dot = new_node(NodeKind.NK_dot);
+    dot.lhs = base_expr;
+    dot.ident = make_fake_token(m.name);
+    if (ch.is_nested) {
+      emit_unpack_stmts(ch, dot, &m.type, stmts_tail);
+    } else if (!tok_eq(ch.name_tok, "_")) {
+      Type bt = ch.explicit_type.name != null ? ch.explicit_type : m.type;
+      bt.is_ref = ch.is_ref;
+      Node* decl = new_node(NodeKind.NK_var_decl);
+      decl.type = bt;
+      decl.ident = ch.name_tok;
+      if (ch.is_ref) {
+        Node* addr_n = new_node(NodeKind.NK_addr);
+        addr_n.lhs = dot;
+        decl.lhs = addr_n;
+      } else {
+        decl.lhs = dot;
+      }
+      *stmts_tail = push_back(*stmts_tail, decl);
+      register_parse_local(dup_tok_str(ch.name_tok), &bt);
+    }
+  }
+}
+
+/// Parses a structured binding declaration `auto (a, b) = rhs;` or `(int a, double b) = rhs;`.
+Node* parse_unpack_decl() {
+  bool default_auto = consume("auto");
+  UnpackPattern* pat = parse_unpack_pattern(default_auto);
+  expect("=");
+  Node* rhs = expr();
+  expect(";");
+  Type src_t;
+  if (!infer_expr_type(rhs, &src_t)) {
+    error("cannot infer type of right-hand side in unpacking declaration");
+  }
+  Node* blk = new_empty_block();
+  NodeList* tail = &blk.statements;
+  emit_unpack_stmts(pat, rhs, &src_t, &tail);
+  return blk;
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "struct UnpackP { int x; double y; } void unpack_ut() { UnpackP p; auto (a, b) = p; (int c, double d) = p; auto (ref rx, _) = p; }";
+  token = tokenize(user_input);
+  program();
+  Node* fn = null;
+  for (int i = 0; code[i] != null; i++) {
+    if (code[i].kind == NodeKind.NK_defun && tok_eq(code[i].ident, "unpack_ut")) {
+      fn = code[i];
+      break;
+    }
+  }
+  assert(fn != null);
+  NodeList* st = &fn.then.statements;
+  // stmt 0: UnpackP p;
+  assert(st.value.kind == NodeKind.NK_var_decl);
+  // stmt 1: auto (a, b) = p; -> block with 2 var decls
+  st = st.next;
+  assert(st.value.kind == NodeKind.NK_block);
+  assert(st.value.statements.value.kind == NodeKind.NK_var_decl);
+  assert(tok_eq(st.value.statements.value.ident, "a"));
+  assert(tok_eq(st.value.statements.next.value.ident, "b"));
+  // stmt 2: (int c, double d) = p; -> block with 2 typed var decls
+  st = st.next;
+  assert(st.value.kind == NodeKind.NK_block);
+  assert(tok_eq(st.value.statements.value.ident, "c"));
+  assert(strcmp(st.value.statements.value.type.name, "int") == 0);
+  assert(tok_eq(st.value.statements.next.value.ident, "d"));
+  assert(strcmp(st.value.statements.next.value.type.name, "double") == 0);
+  // stmt 3: auto (ref rx, _) = p; -> block with 1 ref var decl (discard `_` skipped)
+  st = st.next;
+  assert(st.value.kind == NodeKind.NK_block);
+  assert(tok_eq(st.value.statements.value.ident, "rx"));
+  assert(st.value.statements.value.type.is_ref);
+  assert(st.value.statements.value.lhs.kind == NodeKind.NK_addr);
+  assert(st.value.statements.next == null || st.value.statements.next.value == null);
+}
+
 Node* parse_foreach() {
   bool is_reverse = consume("foreach_reverse");
   if (!is_reverse) expect("foreach");
@@ -2301,9 +2521,14 @@ Node* parse_foreach() {
   type1.fn_type_id = 0;
   
   bool is_ref1 = consume("ref");
+  UnpackPattern* unpack_pat = null;
   
   Token* ident1 = null;
-  if (is_type_name(token.str, token.len) || is_type_start(token)) {
+  if (is_token("(")) {
+    unpack_pat = parse_unpack_pattern(true);
+    if (unpack_has_ref(unpack_pat)) is_ref1 = true;
+    ident1 = make_fake_token(make_unique_name("__fe_unpack"));
+  } else if (is_type_name(token.str, token.len) || is_type_start(token)) {
     Token* checkpoint = token;
     Type t;
     parse_type(&t);
@@ -2324,16 +2549,15 @@ Node* parse_foreach() {
   Token* ident2 = null;
   Type type2;
   type2.name = "auto";
-  type2.ptr_depth = 0;
-  type2.array_dims = 0;
-  type2.is_slice = false;
-  type2.is_ref = false;
-  type2.fn_type_id = 0;
   
   bool is_ref2 = false;
   if (consume(",")) {
     is_ref2 = consume("ref");
-    if (is_type_name(token.str, token.len) || is_type_start(token)) {
+    if (is_token("(")) {
+      unpack_pat = parse_unpack_pattern(true);
+      if (unpack_has_ref(unpack_pat)) is_ref2 = true;
+      ident2 = make_fake_token(make_unique_name("__fe_unpack"));
+    } else if (is_type_name(token.str, token.len) || is_type_start(token)) {
       Token* checkpoint = token;
       Type t;
       parse_type(&t);
@@ -2362,7 +2586,33 @@ Node* parse_foreach() {
     end_expr = expr();
   }
   expect(")");
-  Node* loop_body = stmt();
+  Node* loop_body = null;
+  if (unpack_pat != null) {
+    Type agg_t;
+    Type elem_t;
+    if (infer_expr_type(start_expr, &agg_t)) {
+      if (agg_t.is_slice) {
+        elem_t = agg_t;
+        elem_t.is_slice = false;
+      } else if (agg_t.array_dims > 0) {
+        elem_t = agg_t;
+        elem_t.array_dims = agg_t.array_dims - 1;
+        for (int d = 0; d < elem_t.array_dims; d++) elem_t.array_sizes[d] = agg_t.array_sizes[d + 1];
+      } else {
+        elem_t = agg_t;
+      }
+    }
+    Node* wrapped = new_empty_block();
+    NodeList* wtail = &wrapped.statements;
+    Node* fe_lvar = new_node(NodeKind.NK_lvar);
+    fe_lvar.ident = ident2 ? ident2 : ident1;
+    emit_unpack_stmts(unpack_pat, fe_lvar, &elem_t, &wtail);
+    Node* raw_body = stmt();
+    wtail = push_back(wtail, raw_body);
+    loop_body = wrapped;
+  } else {
+    loop_body = stmt();
+  }
   
   if (is_range) {
     Node* idx_decl = new_node(NodeKind.NK_var_decl);
@@ -2735,6 +2985,7 @@ Node* stmt() {
   if (is_token("version")) return parse_version(false);
   if (is_token("debug")) return parse_debug(false);
   if (consume("{")) return parse_block_stmt();
+  if (is_unpack_decl_start()) return parse_unpack_decl();
   if (is_decl_statement()) return parse_var_decl_stmt(false);
   if (consume("assert")) {
     Node* node = new_node(NodeKind.NK_assert_);
