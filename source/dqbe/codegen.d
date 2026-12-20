@@ -652,6 +652,36 @@ void load_incoming_stack_arg(const char* dest, char type, int stack_arg_idx, FIL
 __gshared bool prepass_done = false;
 const(char)* current_fn_name;
 
+/// Emits x86_64 IEEE 754 floating-point comparisons (`ceqs`/`ceqd`, `cnes`/`cned`, `clt*`, `cle*`, `cgt*`, `cge*`).
+void emit_x64_fp_cmp(Instruction* inst, char type, FILE* f) {
+  if (type == 's') {
+    load_arg(inst.arg1, "%xmm0", 's', f);
+    load_arg(inst.arg2, "%xmm1", 's', f);
+    fprintf(f, "  ucomiss %%xmm1, %%xmm0\n");
+  } else {
+    load_arg(inst.arg1, "%xmm0", 'd', f);
+    load_arg(inst.arg2, "%xmm1", 'd', f);
+    fprintf(f, "  ucomisd %%xmm1, %%xmm0\n");
+  }
+  invalidate_cache("%rax");
+  invalidate_cache("%rcx");
+  if (strncmp(inst.op, "ceq", 3) == 0) {
+    fprintf(f, "  sete %%al\n  setnp %%cl\n  andb %%cl, %%al\n");
+  } else if (strncmp(inst.op, "cne", 3) == 0) {
+    fprintf(f, "  setne %%al\n  setp %%cl\n  orb %%cl, %%al\n");
+  } else if (strncmp(inst.op, "clt", 3) == 0) {
+    fprintf(f, "  setb %%al\n  setnp %%cl\n  andb %%cl, %%al\n");
+  } else if (strncmp(inst.op, "cle", 3) == 0) {
+    fprintf(f, "  setbe %%al\n  setnp %%cl\n  andb %%cl, %%al\n");
+  } else if (strncmp(inst.op, "cgt", 3) == 0) {
+    fprintf(f, "  seta %%al\n");
+  } else if (strncmp(inst.op, "cge", 3) == 0) {
+    fprintf(f, "  setae %%al\n");
+  }
+  fprintf(f, "  movzbl %%al, %%eax\n");
+  store_reg(inst.dest, "%eax", 'w', f);
+}
+
 void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
   if (inst.kind == InstKind.IK_label) {
     fprintf(f, ".L%s_%s:\n", current_fn_name, inst.label + 1);
@@ -1590,38 +1620,7 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         fprintf(f, "  cset w9, %s\n", arm_cond);
         store_reg(inst.dest, "w9", 'w', f);
       } else {
-        if (type == 's') {
-          load_arg(inst.arg1, "%xmm0", 's', f);
-          load_arg(inst.arg2, "%xmm1", 's', f);
-          fprintf(f, "  ucomiss %%xmm1, %%xmm0\n");
-        } else {
-          load_arg(inst.arg1, "%xmm0", 'd', f);
-          load_arg(inst.arg2, "%xmm1", 'd', f);
-          fprintf(f, "  ucomisd %%xmm1, %%xmm0\n");
-        }
-        const(char)* set_op = "";
-        bool need_np_and = false;
-        bool need_p_or = false;
-        if (strncmp(inst.op, "ceq", 3) == 0) { set_op = "sete"; need_np_and = true; }
-        else if (strncmp(inst.op, "cne", 3) == 0) { set_op = "setne"; need_p_or = true; }
-        else if (strncmp(inst.op, "clt", 3) == 0) { set_op = "setb"; need_np_and = true; }
-        else if (strncmp(inst.op, "cle", 3) == 0) { set_op = "setbe"; need_np_and = true; }
-        else if (strncmp(inst.op, "cgt", 3) == 0) set_op = "seta";
-        else if (strncmp(inst.op, "cge", 3) == 0) set_op = "setae";
-        
-        invalidate_cache("%rax");
-        fprintf(f, "  %s %%al\n", set_op);
-        if (need_np_and) {
-          invalidate_cache("%rcx");
-          fprintf(f, "  setnp %%cl\n");
-          fprintf(f, "  andb %%cl, %%al\n");
-        } else if (need_p_or) {
-          invalidate_cache("%rcx");
-          fprintf(f, "  setp %%cl\n");
-          fprintf(f, "  orb %%cl, %%al\n");
-        }
-        fprintf(f, "  movzbl %%al, %%eax\n");
-        store_reg(inst.dest, "%eax", 'w', f);
+        emit_x64_fp_cmp(inst, type, f);
       }
       return;
     }
