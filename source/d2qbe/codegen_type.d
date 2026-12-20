@@ -993,7 +993,11 @@ FunctionSymbol* resolve_funcall_symbol(Node* node, bool is_infer, bool* out_is_m
     // 1. Struct member function takes precedence over free-standing UFCS functions
     if (lt.name != null && !lt.is_slice && lt.array_dims == 0 && lt.ptr_depth <= 1 && find_struct(lt.name) != null) {
       char[256] mangled;
-      snprintf(&mangled[0], 256, "_D_struct_%s_%.*s", lt.name, node.lhs.ident.len, node.lhs.ident.str);
+      if (node.lhs.ident.len >= 10 && strncmp(node.lhs.ident.str, "_D_struct_", 10) == 0) {
+        snprintf(&mangled[0], 256, "%.*s", node.lhs.ident.len, node.lhs.ident.str);
+      } else {
+        snprintf(&mangled[0], 256, "_D_struct_%s_%.*s", lt.name, node.lhs.ident.len, node.lhs.ident.str);
+      }
       FunctionSymbol* mem_fs = resolve_overload_by_types(&mangled[0], arg_types, &arg_is_lval[0], num_args, true, false);
       if (mem_fs) {
         *out_is_member = true;
@@ -1137,6 +1141,32 @@ bool try_get_fnptr_return_type(int fn_type_id, Type* out_type) {
   return true;
 }
 
+/// Fills any untyped parameters (`name == null`) on `lam` from call-site argument AST nodes.
+void fill_untyped_lambda_params_from_args(Node* lam, NodeList* args_list) {
+  if (!lam || lam.kind != NodeKind.NK_lambda) return;
+  int idx = 0;
+  for (NodeList* a = args_list; a && a.value && idx < lam.val; a = a.next) {
+    if (lam.params_types[idx].name == null) {
+      bool was_ref = lam.params_types[idx].is_ref;
+      get_expr_type(a.value, &lam.params_types[idx]);
+      lam.params_types[idx].is_ref = was_ref;
+    }
+    idx++;
+  }
+}
+
+/// Fills any untyped parameters (`name == null`) on `lam` from an expected delegate `FnType`.
+void fill_untyped_lambda_params_from_ft(Node* lam, FnType* ft) {
+  if (!lam || lam.kind != NodeKind.NK_lambda || !ft) return;
+  for (int i = 0; i < lam.val && i < ft.num_params; i++) {
+    if (lam.params_types[i].name == null) {
+      bool was_ref = lam.params_types[i].is_ref;
+      lam.params_types[i] = ft.param_types[i];
+      if (was_ref) lam.params_types[i].is_ref = true;
+    }
+  }
+}
+
 /// Computes the result `Type` of an `NK_funcall` expression (constructor, fnptr, member, or free call).
 void get_funcall_expr_type(Node* node, Type* out_type) {
   if (node.type.name != null) {
@@ -1155,6 +1185,9 @@ void get_funcall_expr_type(Node* node, Type* out_type) {
     if (st) m = find_member_by_token(st, node.lhs.ident);
     if (m && try_get_fnptr_return_type(m.type.fn_type_id, out_type)) return;
   } else if (node.lhs != null) {
+    if (node.lhs.kind == NodeKind.NK_lambda) {
+      fill_untyped_lambda_params_from_args(node.lhs, &node.args);
+    }
     Type callee_t;
     get_expr_type(node.lhs, &callee_t);
     if (try_get_fnptr_return_type(callee_t.fn_type_id, out_type)) return;

@@ -50,6 +50,12 @@ extern (C) int main() {
   assert(dbl(3) == 123);
   assert(acc.total == 123);
 
+  // 6. Untyped arrow lambdas (x => expr and (x) => expr)
+  scope int delegate(int) u_dbl = x => x * 2;
+  assert(u_dbl(21) == 42);
+  assert(apply(x => x + offset, 35) == 42);
+  assert(apply((x) => x * 3, 14) == 42);
+
   printf("Delegate and lambda tests passed!\n");
   return 0;
 }

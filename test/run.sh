@@ -125,6 +125,7 @@ assert_v2 0 "$(cat test/template_test.d)"
 assert_v2 0 "$(cat test/template_adv_test.d)"
 assert_v2 0 "$(cat test/std_traits_test.d)"
 assert_v2 0 "$(cat test/delegate_test.d)"
+assert_v2 0 "$(cat test/d2std_test.d)"
 assert_v2 0 "$(cat test/opapply_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
 assert_v2 0 "$(cat test/range_foreach_test.d)"
@@ -188,9 +189,9 @@ assert_compile_fail "extern(C) int ext_fn(); enum X = ext_fn(); extern(C) int ma
 # Reference Compiler Verification (LDC)
 # ==============================================================================
 echo "Running LDC reference compiler verification on all test files..."
-for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/template_adv_test.d test/std_traits_test.d test/delegate_test.d test/opapply_test.d test/ufcs_test.d test/range_foreach_test.d; do
+for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/template_adv_test.d test/std_traits_test.d test/delegate_test.d test/d2std_test.d test/opapply_test.d test/ufcs_test.d test/range_foreach_test.d; do
   echo "Verifying $test_file with LDC..."
-  ldc2 $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
+  ldc2 -Isource $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
   actual_ldc="$?"
   if [ "$actual_ldc" != 0 ]; then
     echo "LDC compilation failed for $test_file"

@@ -413,6 +413,17 @@ char* mangle_template_name_args(const(char)* tmpl_name, TemplateArg* args, int a
     pos = append_mangled_arg(&buf[0], pos, &args[k]);
   }
   buf[pos] = '\0';
+  if (pos > 44) {
+    uint h = 216613626;
+    for (int i = 0; i < pos; i++) {
+      h = (h ^ cast(uint) cast(ubyte) buf[i]) * 16777619;
+    }
+    char[64] short_buf;
+    snprintf(&short_buf[0], 64, "%.32s_h%08x", &buf[0], h);
+    char* res = cast(char*) calloc(1, strlen(&short_buf[0]) + 1);
+    strcpy(res, &short_buf[0]);
+    return res;
+  }
   char* res = cast(char*) calloc(1, pos + 1);
   strcpy(res, &buf[0]);
   return res;
@@ -961,7 +972,8 @@ void parse_template_body_decl(const(char)* ns_prefix, const(char)* struct_name) 
       return;
     }
   }
-  if (!is_type_name(token.str, token.len) && !is_type_qualifier(token.str, token.len) && !is_token("ref")) {
+  if (!is_type_name(token.str, token.len) && !is_type_qualifier(token.str, token.len) &&
+      !is_token("ref") && !is_type_start(token)) {
     error_at(token.str, "invalid declaration in template body");
   }
   bool is_ref_ret = consume("ref");
@@ -1280,6 +1292,11 @@ Token* skip_shorthand_ret_type(Token* t) {
   }
   if (!t || t.kind != TokenKind.TK_identifier) return null;
   t = t.next;
+  if (t && t.kind == TokenKind.TK_reserved && t.len == 1 && t.str[0] == '!') {
+    t = t.next;
+    if (t && t.kind == TokenKind.TK_reserved && t.len == 1 && t.str[0] == '(') t = skip_balanced_tokens(t, '(', ')');
+    else if (t) t = t.next;
+  }
   while (t && ((t.len == 1 && t.str[0] == '*') || (t.len == 1 && t.str[0] == '['))) {
     if (t.str[0] == '*') t = t.next;
     else t = skip_balanced_tokens(t, '[', ']');

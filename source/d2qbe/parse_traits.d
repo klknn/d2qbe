@@ -242,9 +242,63 @@ bool infer_dot_type(Node* e, Type* out_t) {
   return true;
 }
 
-/// Infers the return type of a function or method call expression node.
+/// Returns true if two `Type`s have identical base type, pointer depth, slice, and array dims (ignoring qualifiers).
+bool types_match_ignoring_quals(Type* a, Type* b) {
+  if (!a || !b || !a.name || !b.name) return false;
+  if (a.ptr_depth != b.ptr_depth || a.is_slice != b.is_slice || a.array_dims != b.array_dims) return false;
+  if (strcmp(a.name, b.name) != 0) return false;
+  for (int i = 0; i < a.array_dims; i++) {
+    if (a.array_sizes[i] != b.array_sizes[i]) return false;
+  }
+  return true;
+}
+
+/// Finds the first `NK_return_` inside a parsed statement subtree.
+Node* find_first_return_traits(Node* n) {
+  if (!n) return null;
+  if (n.kind == NodeKind.NK_return_) return n;
+  if (n.kind == NodeKind.NK_block) {
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      Node* r = find_first_return_traits(st.value);
+      if (r) return r;
+    }
+  }
+  Node* r = find_first_return_traits(n.then);
+  if (r) return r;
+  return find_first_return_traits(n.else_);
+}
+
+/// Infers the return type of a function, lambda, or method call expression node.
 bool infer_call_type(Node* e, Type* out_t) {
   if (e.type.name != null) { *out_t = e.type; return true; }
+  if (e.lhs && e.lhs.kind == NodeKind.NK_lambda) {
+    Node* lam = e.lhs;
+    int argc = 0;
+    for (NodeList* a = &e.args; a && a.value; a = a.next) argc++;
+    if (argc != lam.val) return false;
+    int saved_locals = parse_locals_count;
+    int j = 0;
+    for (NodeList* a = &e.args; a && a.value; a = a.next) {
+      Type at;
+      if (!infer_expr_type(a.value, &at)) { parse_locals_count = saved_locals; return false; }
+      if (lam.params_types[j].name != null) {
+        if (!types_match_ignoring_quals(&lam.params_types[j], &at)) {
+          parse_locals_count = saved_locals;
+          return false;
+        }
+        register_parse_local(dup_tok_str(lam.params[j]), &lam.params_types[j]);
+      } else {
+        register_parse_local(dup_tok_str(lam.params[j]), &at);
+      }
+      j++;
+    }
+    Node* ret = find_first_return_traits(lam.then);
+    bool ok = true;
+    if (ret && ret.lhs) ok = infer_expr_type(ret.lhs, out_t);
+    else init_plain_type(out_t, "void");
+    parse_locals_count = saved_locals;
+    return ok;
+  }
   if (e.lhs && e.lhs.kind == NodeKind.NK_dot) {
     Type base;
     if (infer_expr_type(e.lhs.lhs, &base) && find_method_return_type(base.name, e.lhs.ident, out_t)) {

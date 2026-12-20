@@ -71,13 +71,17 @@ bool ends_with_return(Node* node) {
     return true;
   }
   if (node.kind == NodeKind.NK_block) {
-    Node* last = null;
+    bool terminated = false;
     for (NodeList* stmts = &node.statements; stmts; stmts = stmts.next) {
-      if (stmts.value) {
-        last = stmts.value;
+      if (!stmts.value) continue;
+      if (stmts.value.kind == NodeKind.NK_case_ || stmts.value.kind == NodeKind.NK_default_ ||
+          stmts.value.kind == NodeKind.NK_label) {
+        terminated = false;
+      } else if (!terminated && ends_with_return(stmts.value)) {
+        terminated = true;
       }
     }
-    return ends_with_return(last);
+    return terminated;
   }
   if (node.kind == NodeKind.NK_if_) {
     return ends_with_return(node.then) && ends_with_return(node.else_);
@@ -601,7 +605,8 @@ int gen_addr_dot(Node* node) {
     }
     error(&buf[0]);
   }
-  int struct_addr = (lt.ptr_depth > 0) ? gen(node.lhs) : gen_addr(node.lhs);
+  int struct_addr = (lt.ptr_depth > 0 || node.lhs.kind == NodeKind.NK_funcall || node.lhs.kind == NodeKind.NK_ternary)
+      ? gen(node.lhs) : gen_addr(node.lhs);
   if (m.offset == 0) return struct_addr;
   int res = next_reg();
   printf("  %%t%d =%c add %%t%d, %d\n", res, qbe_address_type(), struct_addr, m.offset);
@@ -805,7 +810,9 @@ void copy_struct_members(const(char)* struct_name, int lhs_addr_reg, int rhs_add
         set_reg_type(elem_rhs_addr, 'l');
       }
       
-      if (elem_type.ptr_depth == 0 && find_struct(elem_type.name)) {
+      if (elem_type.is_slice || is_delegate_type(&elem_type)) {
+        emit_copy_two_words(elem_lhs_addr, elem_rhs_addr);
+      } else if (elem_type.ptr_depth == 0 && find_struct(elem_type.name)) {
         copy_struct_members(elem_type.name, elem_lhs_addr, elem_rhs_addr);
       } else {
         int val = emit_load(elem_rhs_addr, &elem_type);
@@ -1121,6 +1128,14 @@ void flush_deferred_lambdas() {
         printf("  %%t%d =%c copy %%%.*s\n", src_a, at, p.len, p.str);
         set_reg_type(src_a, at);
         emit_copy_two_words(dst_a, src_a);
+      } else if (t.name != null && find_struct(t.name) != null) {
+        int dst_a = next_reg();
+        printf("  %%t%d =%c copy %%%.*s_addr\n", dst_a, at, p.len, p.str);
+        set_reg_type(dst_a, at);
+        int src_a = next_reg();
+        printf("  %%t%d =%c copy %%%.*s\n", src_a, at, p.len, p.str);
+        set_reg_type(src_a, at);
+        copy_struct_members(t.name, dst_a, src_a);
       } else {
         char tc = qbe_type_for_type(&t);
         if (get_type_size(&t) == 1) printf("  storeb %%%.*s, %%%.*s_addr\n", p.len, p.str, p.len, p.str);
@@ -1203,6 +1218,9 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
       }
     }
   } else if (node.lhs != null && node.lhs.kind != NodeKind.NK_dot) {
+    if (node.lhs.kind == NodeKind.NK_lambda) {
+      fill_untyped_lambda_params_from_args(node.lhs, &node.args);
+    }
     Type callee_t;
     get_expr_type(node.lhs, &callee_t);
     if (callee_t.fn_type_id > 0) {
@@ -1236,17 +1254,11 @@ int gen_indirect_funcall(Node* node, bool* out_handled) {
   }
   int p_idx = 0;
   for (NodeList* args = &node.args; args.value; args = args.next) {
-    if (p_idx < indirect_ft.num_params && indirect_ft.param_types[p_idx].is_ref) {
-      iargs[in_arg] = gen_addr(args.value);
-    } else if (p_idx < indirect_ft.num_params && is_delegate_type(&indirect_ft.param_types[p_idx])) {
-      iargs[in_arg] = (args.value.kind == NodeKind.NK_lambda || args.value.kind == NodeKind.NK_addr)
-          ? gen(args.value) : gen_addr(args.value);
-    } else {
-      iargs[in_arg] = gen(args.value);
-    }
-    if (p_idx < indirect_ft.num_params && !indirect_ft.param_types[p_idx].is_ref &&
-        !indirect_ft.param_types[p_idx].is_slice && !is_delegate_type(&indirect_ft.param_types[p_idx])) {
-      char expected_c = qbe_type_for_type(&indirect_ft.param_types[p_idx]);
+    Type* pt = p_idx < indirect_ft.num_params ? &indirect_ft.param_types[p_idx] : null;
+    iargs[in_arg] = gen_funcall_arg(args.value, pt);
+    if (pt && !pt.is_ref && !pt.is_slice && !is_delegate_type(pt) &&
+        !(pt.ptr_depth == 0 && pt.name && find_struct(pt.name) != null)) {
+      char expected_c = qbe_type_for_type(pt);
       char actual_c = get_reg_type(iargs[in_arg]);
       if (expected_c == 'l' && actual_c == 'w') {
         int ext_res = next_reg();
@@ -1349,6 +1361,9 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
     return gen_addr(arg_node);
   }
   if (pt && is_delegate_type(pt)) {
+    if (arg_node.kind == NodeKind.NK_lambda) {
+      fill_untyped_lambda_params_from_ft(arg_node, get_fn_type(pt.fn_type_id));
+    }
     if (arg_node.kind == NodeKind.NK_lambda || arg_node.kind == NodeKind.NK_addr ||
         arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary) {
       return gen(arg_node);
@@ -1852,6 +1867,9 @@ int gen_assign(Node* node) {
     Type lt;
     get_expr_type(node.lhs, &lt);
     if (is_delegate_type(&lt)) {
+      if (node.rhs.kind == NodeKind.NK_lambda) {
+        fill_untyped_lambda_params_from_ft(node.rhs, get_fn_type(lt.fn_type_id));
+      }
       int lhs_addr = gen_addr(node.lhs);
       emit_delegate_into_slot(lhs_addr, node.rhs);
       return lhs_addr;
@@ -1963,6 +1981,9 @@ int gen_var_decl(Node* node) {
       Type t;
       get_local_type(node.ident, &t);
       if (is_delegate_type(&t)) {
+        if (node.lhs.kind == NodeKind.NK_lambda) {
+          fill_untyped_lambda_params_from_ft(node.lhs, get_fn_type(t.fn_type_id));
+        }
         char at = qbe_address_type();
         int lhs_addr = next_reg();
         printf("  %%t%d =%c copy %%%.*s_addr\n", lhs_addr, at, node.ident.len, node.ident.str);
@@ -2124,7 +2145,12 @@ int gen_cast(Node* node) {
 int gen_return(Node* node) {
     if (node.lhs) {
       Node* ret_expr = current_fn.return_type.is_ref ? node.lhs : unwrap_alias_this(node.lhs, &current_fn.return_type);
-      int lhs = current_fn.return_type.is_ref ? gen_addr(ret_expr) : gen(ret_expr);
+      bool is_struct_ret = !current_fn.return_type.is_ref && current_fn.return_type.ptr_depth == 0 &&
+                           !current_fn.return_type.is_slice && current_fn.return_type.name != null &&
+                           find_struct(current_fn.return_type.name) != null;
+      int lhs = (current_fn.return_type.is_ref ||
+                 (is_struct_ret && ret_expr.kind != NodeKind.NK_funcall && ret_expr.kind != NodeKind.NK_ternary))
+          ? gen_addr(ret_expr) : gen(ret_expr);
       char lhs_type = get_reg_type(lhs);
       char fn_ret_type = qbe_type_for_type(&current_fn.return_type);
       if (fn_ret_type == 'l' && lhs_type == 'w') {

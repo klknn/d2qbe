@@ -730,7 +730,10 @@ Token* copy_tokens_subst_var(Token* start, Token* end, Token* idx_tok, int idx_v
     if (idx_tok && curr.kind == TokenKind.TK_identifier && curr.text() == idx_tok.text()) {
       tb.push_int(idx_val);
     } else if (var_tok && curr.kind == TokenKind.TK_identifier && curr.text() == var_tok.text()) {
+      bool wrap = val_tokens && val_tokens.next && curr.next && curr.next.text() == "(";
+      if (wrap) tb.push_synth(TokenKind.TK_reserved, "(");
       tb.push_clone_list(val_tokens);
+      if (wrap) tb.push_synth(TokenKind.TK_reserved, ")");
     } else {
       tb.push_clone(curr);
     }
@@ -1409,9 +1412,11 @@ Node* parse_postfix(Node* node) {
   return node;
 }
 
-/// Returns true if `start` begins a lambda literal `(params) => expr` or `(params) { stmts }`.
+/// Returns true if `start` begins a lambda literal (`x => expr`, `(params) => expr`, or `(params) { stmts }`).
 bool is_lambda_start(Token* start) {
-  if (!start || start.kind != TokenKind.TK_reserved || start.len != 1 || start.str[0] != '(') return false;
+  if (!start) return false;
+  if (start.kind == TokenKind.TK_identifier && start.next && start.next.text() == "=>") return true;
+  if (start.kind != TokenKind.TK_reserved || start.len != 1 || start.str[0] != '(') return false;
   Token* after = skip_balanced_tokens(start, '(', ')');
   if (!after) return false;
   if (after.len == 2 && strncmp(after.str, "=>", 2) == 0) return true;
@@ -1419,18 +1424,40 @@ bool is_lambda_start(Token* start) {
   return false;
 }
 
-/// Parses a lambda literal `(Params) => expr` or `(Params) { stmts }` into an `NK_lambda` node.
+/// Parses a lambda literal (`x => expr`, `(Params) => expr`, or `(Params) { stmts }`) into an `NK_lambda` node.
 Node* parse_lambda() {
   Node* node = new_node(NodeKind.NK_lambda);
+  if (token.kind == TokenKind.TK_identifier && token.next && token.next.text() == "=>") {
+    node.params[0] = consume_ident();
+    Type untyped;
+    node.params_types[0] = untyped;
+    node.val = 1;
+    expect("=>");
+    Node* ret = new_node(NodeKind.NK_return_);
+    ret.lhs = expr();
+    Node* blk = new_node(NodeKind.NK_block);
+    push_back(&blk.statements, ret);
+    node.then = blk;
+    return node;
+  }
   expect("(");
   int n = 0;
   while (!consume(")")) {
     assert(n < MAX_PARAM_SIZE, "too many lambda parameters");
     consume("scope");
     bool is_param_ref = consume("ref");
-    parse_type(&node.params_types[n]);
-    node.params_types[n].is_ref = is_param_ref;
-    node.params[n] = expect_ident();
+    bool is_untyped = token.kind == TokenKind.TK_identifier && token.next &&
+                      (tok_eq(token.next, ",") || tok_eq(token.next, ")"));
+    if (is_untyped) {
+      Type untyped;
+      untyped.is_ref = is_param_ref;
+      node.params_types[n] = untyped;
+      node.params[n] = consume_ident();
+    } else {
+      parse_type(&node.params_types[n]);
+      node.params_types[n].is_ref = is_param_ref;
+      node.params[n] = expect_ident();
+    }
     n++;
     consume(",");
   }
@@ -2854,6 +2881,80 @@ void parse_struct_or_union(bool is_union) {
         while (tail.next && tail.next.kind != TokenKind.TK_eof) tail = tail.next;
         tail.next = token;
         token = mix_toks;
+      }
+      continue;
+    }
+    if (is_token("static") && token.next && tok_eq(token.next, "if")) {
+      expect("static");
+      expect("if");
+      expect("(");
+      int cond = eval_const_expr(expr());
+      expect(")");
+      Token* tstart = null;
+      Token* tend = null;
+      capture_static_foreach_body(&tstart, &tend);
+      Token* fstart = null;
+      Token* fend = null;
+      if (consume("else")) {
+        capture_static_foreach_body(&fstart, &fend);
+      }
+      TokenBuf chosen;
+      if (cond != 0) chosen.push_clone_list(tstart, tend);
+      else if (fstart) chosen.push_clone_list(fstart, fend);
+      if (chosen.head) {
+        chosen.tail.next = token;
+        token = chosen.head;
+      }
+      continue;
+    }
+    if (is_token("static") && token.next && tok_eq(token.next, "foreach")) {
+      expect("static");
+      expect("foreach");
+      expect("(");
+      Token* idx_tok = null;
+      Token* var_tok = parse_static_foreach_var(true);
+      if (consume(",")) {
+        idx_tok = var_tok;
+        consume("alias");
+        var_tok = parse_static_foreach_var(false);
+      }
+      expect(";");
+      TokenBuf expanded;
+      bool matched_seq = false;
+      if (token.kind == TokenKind.TK_identifier) {
+        Token* seq_cp = token;
+        Token* seq_tok = consume_ident();
+        char* seq_name = dup_tok_str(seq_tok);
+        if (is_token("!")) seq_name = resolve_template_instantiation(seq_name);
+        TypeSeq* seq = find_type_seq(seq_name);
+        if (seq && consume(")")) {
+          matched_seq = true;
+          Token* body_start = null;
+          Token* body_end = null;
+          capture_static_foreach_body(&body_start, &body_end);
+          for (int k = 0; k < seq.count; k++) {
+            Token* item_toks = seq.has_arg_items ? template_arg_to_tokens(&seq.arg_items[k]) : type_to_tokens(&seq.items[k]);
+            expanded.push_list(copy_tokens_subst_var(body_start, body_end, idx_tok, k, var_tok, item_toks));
+          }
+        } else {
+          token = seq_cp;
+        }
+      }
+      if (!matched_seq) {
+        int lo = eval_const_expr(expr());
+        expect("..");
+        int hi = eval_const_expr(expr());
+        expect(")");
+        Token* body_start = null;
+        Token* body_end = null;
+        capture_static_foreach_body(&body_start, &body_end);
+        for (int k = lo; k < hi; k++) {
+          expanded.push_list(copy_tokens_subst_int(body_start, body_end, var_tok, k));
+        }
+      }
+      if (expanded.head) {
+        expanded.tail.next = token;
+        token = expanded.head;
       }
       continue;
     }
