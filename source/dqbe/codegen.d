@@ -1600,14 +1600,23 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
           fprintf(f, "  ucomisd %%xmm1, %%xmm0\n");
         }
         const(char)* set_op = "";
-        if (strncmp(inst.op, "ceq", 3) == 0) set_op = "sete";
-        else if (strncmp(inst.op, "cne", 3) == 0) set_op = "setne";
-        else if (strncmp(inst.op, "clt", 3) == 0) set_op = "setb";
-        else if (strncmp(inst.op, "cle", 3) == 0) set_op = "setbe";
+        bool need_np_and = false;
+        bool need_p_or = false;
+        if (strncmp(inst.op, "ceq", 3) == 0) { set_op = "sete"; need_np_and = true; }
+        else if (strncmp(inst.op, "cne", 3) == 0) { set_op = "setne"; need_p_or = true; }
+        else if (strncmp(inst.op, "clt", 3) == 0) { set_op = "setb"; need_np_and = true; }
+        else if (strncmp(inst.op, "cle", 3) == 0) { set_op = "setbe"; need_np_and = true; }
         else if (strncmp(inst.op, "cgt", 3) == 0) set_op = "seta";
         else if (strncmp(inst.op, "cge", 3) == 0) set_op = "setae";
         
         fprintf(f, "  %s %%al\n", set_op);
+        if (need_np_and) {
+          fprintf(f, "  setnp %%cl\n");
+          fprintf(f, "  andb %%cl, %%al\n");
+        } else if (need_p_or) {
+          fprintf(f, "  setp %%cl\n");
+          fprintf(f, "  orb %%cl, %%al\n");
+        }
         fprintf(f, "  movzbl %%al, %%eax\n");
         store_reg(inst.dest, "%eax", 'w', f);
       }
