@@ -1,6 +1,7 @@
 /**
  * Minimal `-betterC` `std.sumtype`-compatible library for d2qbe:
  *   - `SumType!(Types...)` tagged union with overloaded constructors, `opAssign`, and `opEquals`
+ *   - `isSumType!T`, `canMatch!(handler, Ts...)`, `has!T(s)` / `s.has!T`, `get!T(s)` / `s.get!T`
  *   - Unified Phobos-style `match!(handlers...)` (1-arg & 2-arg multiple dispatch, `auto` return
  *     type inference for `int`, `double`, `string`, `struct`, `void`), supporting typed lambdas,
  *     untyped wildcard lambdas (`x => ...`), template handlers, and paren-less UFCS (`s.match!(...)`)
@@ -22,6 +23,44 @@ bool _sum_eq(A, B)(A a, B b) {
     return a == b;
   } else {
     return false;
+  }
+}
+
+template isSumType(T) {
+  enum bool isSumType = is(T == struct) && __traits(hasMember, T, "_is_sumtype");
+}
+
+template canMatch(alias handler, Ts...) {
+  static if (Ts.length == 1) {
+    enum bool canMatch = __traits(compiles, handler(Ts[0].init));
+  } else static if (Ts.length == 2) {
+    enum bool canMatch = __traits(compiles, handler(Ts[0].init, Ts[1].init));
+  } else {
+    enum bool canMatch = false;
+  }
+}
+
+template has(T) {
+  bool has(ST)(ST s) {
+    static foreach (i; 0 .. ST._length) {
+      if (s._tag == i) {
+        return is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T);
+      }
+    }
+    return false;
+  }
+}
+
+template get(T) {
+  T get(ST)(ST s) {
+    static foreach (i; 0 .. ST._length) {
+      static if (is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T)) {
+        if (s._tag == i) {
+          return mixin("s._storage._v" ~ _d2std_itoa(i));
+        }
+      }
+    }
+    assert(false);
   }
 }
 
@@ -58,6 +97,7 @@ template match(handlers...) {
 }
 
 struct SumType(Types...) {
+  enum int _is_sumtype = 1;
   enum int _length = cast(int) Types.length;
   SumStorage!Types _storage;
   int _tag;
@@ -106,6 +146,19 @@ unittest {
   SumType!(int, double, _SumTestPt) s_int = SumType!(int, double, _SumTestPt)(21);
   SumType!(int, double, _SumTestPt) s_dbl = SumType!(int, double, _SumTestPt)(6.5);
   SumType!(int, double, _SumTestPt) s_pt = SumType!(int, double, _SumTestPt)(_SumTestPt(10, 32));
+
+  static assert(isSumType!(SumType!(int, double, _SumTestPt)));
+  static assert(!isSumType!int);
+  static assert(!isSumType!_SumTestPt);
+  static assert(canMatch!((int i) => i * 2, int));
+  static assert(!canMatch!((int i) => i * 2, _SumTestPt));
+  static assert(canMatch!(_sum_eq, int, double));
+
+  // Phobos free-function & UFCS `has!T` and `get!T`
+  assert(s_int.has!int && !s_int.has!double && !has!_SumTestPt(s_int));
+  assert(s_int.get!int == 21 && get!int(s_int) == 21);
+  assert(s_dbl.has!double && s_dbl.get!double == 6.5);
+  assert(s_pt.has!_SumTestPt && s_pt.get!_SumTestPt == _SumTestPt(10, 32));
 
   assert(s_int.match!((int i) => i == 21, _ => false));
   assert(s_dbl.match!((double d) => d == 6.5, _ => false));

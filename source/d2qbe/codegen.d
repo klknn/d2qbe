@@ -1618,6 +1618,11 @@ int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
     if (lt.ptr_depth > 0) {
       return gen(node.lhs.lhs);
     }
+    if (node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary) {
+      StructType* rst = lt.name != null ? find_struct(lt.name) : null;
+      if (rst) return gen_struct_addr_safe(node.lhs.lhs, rst);
+      return gen(node.lhs.lhs);
+    }
     return gen_addr(node.lhs.lhs);
   }
   if (fs) {

@@ -160,7 +160,13 @@ bool struct_has_member_name(const(char)* struct_name, const(char)* mem_str, int 
   if (find_member(st, &mt) != null) return true;
   char[256] buf;
   snprintf(&buf[0], 256, "_D_struct_%s_%.*s", struct_name, mem_len, mem_str);
-  return find_fn_symbol_by_name(&buf[0]) != null;
+  if (find_fn_symbol_by_name(&buf[0]) != null) return true;
+  snprintf(&buf[0], 256, "%s__%.*s", struct_name, mem_len, mem_str);
+  Token ct;
+  ct.str = &buf[0];
+  ct.len = cast(int) strlen(&buf[0]);
+  int dummy_val = 0;
+  return lookup_constant(&ct, &dummy_val);
 }
 
 /// Initializes a plain unqualified scalar/named `Type` descriptor.
