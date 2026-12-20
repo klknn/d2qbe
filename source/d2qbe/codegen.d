@@ -1634,6 +1634,9 @@ int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
       return gen_addr(node.lhs.lhs);
     }
     if (p0 && (p0.is_slice || (p0.ptr_depth == 0 && p0.name != null && find_struct(p0.name) != null))) {
+      if (!p0.is_slice && (node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary)) {
+        return gen_struct_addr_safe(node.lhs.lhs, find_struct(p0.name));
+      }
       if (node.lhs.lhs.kind == NodeKind.NK_slice || node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary) {
         return gen(node.lhs.lhs);
       }
@@ -1686,6 +1689,9 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
   if (pt && (pt.is_slice || (pt.ptr_depth == 0 && pt.name != null && find_struct(pt.name) != null))) {
     if (pt.is_slice && arg_node.kind == NodeKind.NK_str_literal) {
       return emit_str_literal_slice(arg_node);
+    }
+    if (!pt.is_slice && (arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary)) {
+      return gen_struct_addr_safe(arg_node, find_struct(pt.name));
     }
     if (arg_node.kind == NodeKind.NK_slice || arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary) {
       return gen(arg_node);
