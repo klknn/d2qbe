@@ -24,6 +24,29 @@ struct Token {
   int val;
   char* str;
   int len;
+
+  const(char)[] text() {
+    return str[0 .. len];
+  }
+}
+
+/// Returns a `const(char)[]` view of a token's source text (empty if null).
+const(char)[] tok_text(const(Token)* tok) {
+  if (!tok || !tok.str || tok.len <= 0) return "";
+  return tok.str[0 .. tok.len];
+}
+
+/// Returns true if C-string `name` equals the text of `tok`.
+bool cstr_eq_tok(const(char)* name, const(Token)* tok) {
+  if (!name || !tok || !tok.str) return false;
+  return tok.str[0 .. tok.len] == name[0 .. strlen(name)];
+}
+
+/// Allocates a null-terminated heap copy of `tok`'s text.
+char* dup_tok_str(const(Token)* tok) {
+  char* s = cast(char*) calloc(1, tok.len + 1);
+  if (tok.len > 0) memcpy(s, tok.str, tok.len);
+  return s;
 }
 
 Token* token;

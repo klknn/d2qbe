@@ -311,7 +311,11 @@ int gen_slice_comparison(Node* lhs, Node* rhs, Type* slice_t, bool is_ne) {
 int gen_comparison(Node* node, const char* op) {
   Type lt_cmp; get_expr_type(node.lhs, &lt_cmp);
   Type rt_cmp; get_expr_type(node.rhs, &rt_cmp);
-  if ((lt_cmp.is_slice || rt_cmp.is_slice) &&
+  bool lhs_ok = lt_cmp.is_slice || node.lhs.kind == NodeKind.NK_str_literal ||
+                (node.lhs.kind == NodeKind.NK_num && node.lhs.val == 0);
+  bool rhs_ok = rt_cmp.is_slice || node.rhs.kind == NodeKind.NK_str_literal ||
+                (node.rhs.kind == NodeKind.NK_num && node.rhs.val == 0);
+  if ((lt_cmp.is_slice || rt_cmp.is_slice) && lhs_ok && rhs_ok &&
       (strcmp(op, "eq") == 0 || strcmp(op, "ne") == 0)) {
     Type* st = lt_cmp.is_slice ? &lt_cmp : &rt_cmp;
     return gen_slice_comparison(node.lhs, node.rhs, st, strcmp(op, "ne") == 0);

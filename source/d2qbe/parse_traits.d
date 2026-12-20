@@ -13,16 +13,7 @@ import d2qbe.config;
 
 /// Returns true if `tok` matches the C string `s`.
 bool tok_eq(const(Token)* tok, const(char)* s) {
-  if (!tok || !s) return false;
-  int n = cast(int) strlen(s);
-  return tok.len == n && strncmp(tok.str, s, n) == 0;
-}
-
-/// Duplicates `tok`'s text into a null-terminated heap string.
-char* dup_tok_str(const(Token)* tok) {
-  char* buf = cast(char*) calloc(1, tok.len + 1);
-  memcpy(buf, tok.str, tok.len);
-  return buf;
+  return cstr_eq_tok(s, tok);
 }
 
 /// Advances `token` until a top-level `)` (at paren-depth 0) or EOF.

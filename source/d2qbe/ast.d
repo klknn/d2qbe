@@ -79,14 +79,14 @@ enum int QUAL_SHARED = 4;
 enum int QUAL_INOUT = 8;
 
 struct Type {
-  const(char)* name;
-  int ptr_depth;
+  const(char)* name = null;
+  int ptr_depth = 0;
   int[5] array_sizes;
-  int array_dims;
-  bool is_slice;
-  bool is_ref;
-  int fn_type_id;
-  int qualifiers;
+  int array_dims = 0;
+  bool is_slice = false;
+  bool is_ref = false;
+  int fn_type_id = 0;
+  int qualifiers = 0;
 }
 
 struct FnType {
@@ -147,19 +147,52 @@ struct EnumInfo {
 EnumInfo[MAX_STRUCTS] registered_enums;
 int registered_enums_count = 0;
 
-/// Registers a named enum type and its underlying base type (default `int`).
-void register_enum(const(char)* name, Type* base_type) {
-  for (int i = 0; i < registered_enums_count; i++) {
-    if (strcmp(registered_enums[i].name, name) == 0) {
-      if (base_type) registered_enums[i].base_type = *base_type;
-      return;
+/// Finds an entry in a contiguous array of structs with a `.name` field by C-string.
+T* find_by_name(T)(T* arr, int count, const(char)* name) {
+  if (!name) return null;
+  for (int i = 0; i < count; i++) {
+    if (arr[i].name && strcmp(arr[i].name, name) == 0) return &arr[i];
+  }
+  return null;
+}
+
+/// Finds an entry in a contiguous array of structs with a `.name` field by `Token*`.
+T* find_by_token(T)(T* arr, int count, const(Token)* ident, bool reverse = false) {
+  if (!ident) return null;
+  if (reverse) {
+    for (int i = count - 1; i >= 0; i--) {
+      if (cstr_eq_tok(arr[i].name, ident)) return &arr[i];
+    }
+  } else {
+    for (int i = 0; i < count; i++) {
+      if (cstr_eq_tok(arr[i].name, ident)) return &arr[i];
     }
   }
+  return null;
+}
+
+/// Checks if a C-string is present in a string-pointer array.
+bool contains_str(const(char)** arr, int count, const(char)* s) {
+  if (!s) return false;
+  for (int i = 0; i < count; i++) {
+    if (arr[i] && strcmp(arr[i], s) == 0) return true;
+  }
+  return false;
+}
+
+/// Registers a named enum type and its underlying base type (default `int`).
+void register_enum(const(char)* name, Type* base_type) {
+  EnumInfo* existing = find_enum(name);
+  if (existing) {
+    if (base_type) existing.base_type = *base_type;
+    return;
+  }
   assert(registered_enums_count < MAX_STRUCTS, "registered_enums overflow");
-  registered_enums[registered_enums_count].name = name;
-  registered_enums[registered_enums_count].member_count = 0;
+  EnumInfo* dst = &registered_enums[registered_enums_count++];
+  dst.name = name;
+  dst.member_count = 0;
   if (base_type) {
-    registered_enums[registered_enums_count].base_type = *base_type;
+    dst.base_type = *base_type;
   } else {
     Type def_t;
     def_t.name = "int";
@@ -169,9 +202,8 @@ void register_enum(const(char)* name, Type* base_type) {
     def_t.is_ref = false;
     def_t.fn_type_id = 0;
     def_t.qualifiers = 0;
-    registered_enums[registered_enums_count].base_type = def_t;
+    dst.base_type = def_t;
   }
-  registered_enums_count++;
 }
 
 /// Records a member name and value on a registered named enum.
@@ -220,33 +252,22 @@ int registered_type_seqs_count = 0;
 void register_type_seq(const(char)* name, Type* items, int count) {
   if (!name) return;
   if (count > MAX_SEQ_ITEMS) count = MAX_SEQ_ITEMS;
-  for (int i = 0; i < registered_type_seqs_count; i++) {
-    if (strcmp(registered_type_seqs[i].name, name) == 0) {
-      registered_type_seqs[i].count = count;
-      registered_type_seqs[i].has_arg_items = false;
-      for (int j = 0; j < count; j++) registered_type_seqs[i].items[j] = items[j];
-      return;
-    }
+  TypeSeq* dst = find_type_seq(name);
+  if (!dst) {
+    assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
+    dst = &registered_type_seqs[registered_type_seqs_count++];
+    dst.name = name;
   }
-  assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
-  registered_type_seqs[registered_type_seqs_count].name = name;
-  registered_type_seqs[registered_type_seqs_count].count = count;
-  registered_type_seqs[registered_type_seqs_count].has_arg_items = false;
-  for (int j = 0; j < count; j++) registered_type_seqs[registered_type_seqs_count].items[j] = items[j];
-  registered_type_seqs_count++;
+  dst.count = count;
+  dst.has_arg_items = false;
+  for (int j = 0; j < count; j++) dst.items[j] = items[j];
 }
 
 /// Registers or updates a named compile-time template argument sequence (types, values, and aliases).
 void register_arg_seq(const(char)* name, TemplateArg* args, int count) {
   if (!name) return;
   if (count > MAX_SEQ_ITEMS) count = MAX_SEQ_ITEMS;
-  TypeSeq* dst = null;
-  for (int i = 0; i < registered_type_seqs_count; i++) {
-    if (strcmp(registered_type_seqs[i].name, name) == 0) {
-      dst = &registered_type_seqs[i];
-      break;
-    }
-  }
+  TypeSeq* dst = find_type_seq(name);
   if (!dst) {
     assert(registered_type_seqs_count < MAX_TYPE_SEQS, "registered_type_seqs overflow");
     dst = &registered_type_seqs[registered_type_seqs_count++];
@@ -262,18 +283,14 @@ void register_arg_seq(const(char)* name, TemplateArg* args, int count) {
 
 /// Finds a registered compile-time type sequence by name, or returns `null`.
 TypeSeq* find_type_seq(const(char)* name) {
-  if (!name) return null;
-  for (int i = 0; i < registered_type_seqs_count; i++) {
-    if (strcmp(registered_type_seqs[i].name, name) == 0) return &registered_type_seqs[i];
-  }
-  return null;
+  return find_by_name!TypeSeq(&registered_type_seqs[0], registered_type_seqs_count, name);
 }
 
 enum MAX_UDAS = 128;
 enum MAX_SYM_UDAS = 8;
 
 struct UDAEntry {
-  const(char)* sym_name;
+  const(char)* name;
   const(char)*[MAX_SYM_UDAS] attrs;
   int count;
 }
@@ -284,37 +301,26 @@ int registered_udas_count = 0;
 /// Attaches a UDA attribute string to `sym_name`.
 void register_uda(const(char)* sym_name, const(char)* attr_str) {
   if (!sym_name || !attr_str) return;
-  for (int i = 0; i < registered_udas_count; i++) {
-    if (strcmp(registered_udas[i].sym_name, sym_name) == 0) {
-      if (registered_udas[i].count < MAX_SYM_UDAS) {
-        registered_udas[i].attrs[registered_udas[i].count++] = attr_str;
-      }
-      return;
-    }
+  UDAEntry* existing = find_uda(sym_name);
+  if (existing) {
+    if (existing.count < MAX_SYM_UDAS) existing.attrs[existing.count++] = attr_str;
+    return;
   }
   assert(registered_udas_count < MAX_UDAS, "registered_udas overflow");
-  registered_udas[registered_udas_count].sym_name = sym_name;
-  registered_udas[registered_udas_count].attrs[0] = attr_str;
-  registered_udas[registered_udas_count].count = 1;
-  registered_udas_count++;
+  UDAEntry* dst = &registered_udas[registered_udas_count++];
+  dst.name = sym_name;
+  dst.attrs[0] = attr_str;
+  dst.count = 1;
 }
 
 /// Looks up the UDA list attached to `sym_name`, or returns `null`.
 UDAEntry* find_uda(const(char)* sym_name) {
-  if (!sym_name) return null;
-  for (int i = 0; i < registered_udas_count; i++) {
-    if (strcmp(registered_udas[i].sym_name, sym_name) == 0) return &registered_udas[i];
-  }
-  return null;
+  return find_by_name!UDAEntry(&registered_udas[0], registered_udas_count, sym_name);
 }
 
 /// Finds a registered named enum descriptor, or returns `null`.
 EnumInfo* find_enum(const(char)* name) {
-  if (!name) return null;
-  for (int i = 0; i < registered_enums_count; i++) {
-    if (strcmp(registered_enums[i].name, name) == 0) return &registered_enums[i];
-  }
-  return null;
+  return find_by_name!EnumInfo(&registered_enums[0], registered_enums_count, name);
 }
 
 /// Returns true if `name` is a registered named enum type.
@@ -362,63 +368,39 @@ void register_tuple_param(const(char)* name, int count, const(char)** elem_names
 
 /// Finds an active variadic tuple parameter by identifier token, or returns `null`.
 TupleParam* find_tuple_param(Token* ident) {
-  if (!ident) return null;
-  for (int i = parse_tuple_params_count - 1; i >= 0; i--) {
-    if (strlen(parse_tuple_params[i].name) == ident.len && strncmp(parse_tuple_params[i].name, ident.str, ident.len) == 0) {
-      return &parse_tuple_params[i];
-    }
-  }
-  return null;
+  return find_by_token!TupleParam(&parse_tuple_params[0], parse_tuple_params_count, ident, true);
 }
 
 /// Records a local variable's type during parsing (for `typeof(x)` and `__traits(compiles, ...)`).
 void register_parse_local(const(char)* name, Type* t) {
   if (!name || !t) return;
-  for (int i = 0; i < parse_locals_count; i++) {
-    if (strcmp(parse_locals[i].name, name) == 0) {
-      parse_locals[i].type = *t;
-      return;
-    }
-  }
+  ParseVar* existing = find_by_name!ParseVar(&parse_locals[0], parse_locals_count, name);
+  if (existing) { existing.type = *t; return; }
   if (parse_locals_count < 256) {
     parse_locals[parse_locals_count].name = name;
-    parse_locals[parse_locals_count].type = *t;
-    parse_locals_count++;
+    parse_locals[parse_locals_count++].type = *t;
   }
 }
 
 /// Records a global variable's type during parsing.
 void register_parse_global(const(char)* name, Type* t) {
   if (!name || !t) return;
-  for (int i = 0; i < parse_globals_count; i++) {
-    if (strcmp(parse_globals[i].name, name) == 0) {
-      parse_globals[i].type = *t;
-      return;
-    }
-  }
+  ParseVar* existing = find_by_name!ParseVar(&parse_globals[0], parse_globals_count, name);
+  if (existing) { existing.type = *t; return; }
   if (parse_globals_count < 256) {
     parse_globals[parse_globals_count].name = name;
-    parse_globals[parse_globals_count].type = *t;
-    parse_globals_count++;
+    parse_globals[parse_globals_count++].type = *t;
   }
 }
 
 /// Looks up a parser-tracked local or global variable type by token.
 bool find_parse_var(const(Token)* ident, Type* out_t) {
   if (!ident || !out_t) return false;
-  for (int i = parse_locals_count - 1; i >= 0; i--) {
-    if (strlen(parse_locals[i].name) == ident.len && strncmp(parse_locals[i].name, ident.str, ident.len) == 0) {
-      *out_t = parse_locals[i].type;
-      return true;
-    }
-  }
-  for (int i = parse_globals_count - 1; i >= 0; i--) {
-    if (strlen(parse_globals[i].name) == ident.len && strncmp(parse_globals[i].name, ident.str, ident.len) == 0) {
-      *out_t = parse_globals[i].type;
-      return true;
-    }
-  }
-  return false;
+  ParseVar* pv = find_by_token!ParseVar(&parse_locals[0], parse_locals_count, ident, true);
+  if (!pv) pv = find_by_token!ParseVar(&parse_globals[0], parse_globals_count, ident, true);
+  if (!pv) return false;
+  *out_t = pv.type;
+  return true;
 }
 
 struct TemplateSymbol {
@@ -452,10 +434,7 @@ int instantiated_templates_count = 0;
 
 /// Returns true if a template with mangled name `name` has already been instantiated.
 bool is_template_instantiated(const(char)* name) {
-  for (int i = 0; i < instantiated_templates_count; i++) {
-    if (strcmp(instantiated_templates[i], name) == 0) return true;
-  }
-  return false;
+  return contains_str(&instantiated_templates[0], instantiated_templates_count, name);
 }
 
 /// Marks a mangled template instantiation name as already instantiated.
@@ -492,10 +471,7 @@ char* read_file_to_string(const(char)* path) {
 
 /// Returns true if `mod_name` has already been parsed during this compilation.
 bool has_parsed_module(const(char)* mod_name) {
-  for (int i = 0; i < parsed_modules_count; i++) {
-    if (strcmp(parsed_modules[i], mod_name) == 0) return true;
-  }
-  return false;
+  return contains_str(&parsed_modules[0], parsed_modules_count, mod_name);
 }
 
 /// Marks `mod_name` as parsed to prevent duplicate module imports.
@@ -650,12 +626,7 @@ unittest {
  * Returns: pointer to FunctionSymbol if found, null otherwise.
  */
 FunctionSymbol* find_function(const(char)* name) {
-  for (int i = 0; i < registered_functions_count; i++) {
-    if (strcmp(registered_functions[i].name, name) == 0) {
-      return &registered_functions[i];
-    }
-  }
-  return null;
+  return find_by_name!FunctionSymbol(&registered_functions[0], registered_functions_count, name);
 }
 
 /**
@@ -663,12 +634,7 @@ FunctionSymbol* find_function(const(char)* name) {
  * Returns: pointer to StructType if found, null otherwise.
  */
 StructType* find_struct(const(char)* name) {
-  for (int i = 0; i < registered_structs_count; i++) {
-    if (strcmp(registered_structs[i].name, name) == 0) {
-      return &registered_structs[i];
-    }
-  }
-  return null;
+  return find_by_name!StructType(&registered_structs[0], registered_structs_count, name);
 }
 
 /**
@@ -676,16 +642,7 @@ StructType* find_struct(const(char)* name) {
  * Returns: pointer to Member if found, null otherwise.
  */
 Member* find_member(StructType* st, const(Token)* ident) {
-  printf("# DEBUG: find_member in struct '%s' looking for '%.*s'\n", st.name, ident.len, ident.str);
-  for (int i = 0; i < st.members_count; i++) {
-    printf("# DEBUG:   checking member '%s'\n", st.members[i].name);
-    if (strlen(st.members[i].name) == ident.len && strncmp(st.members[i].name, ident.str, ident.len) == 0) {
-      printf("# DEBUG:     FOUND!\n");
-      return &st.members[i];
-    }
-  }
-  printf("# DEBUG:     NOT FOUND!\n");
-  return null;
+  return find_by_token!Member(&st.members[0], st.members_count, ident);
 }
 
 struct Constant {
@@ -702,18 +659,13 @@ int constants_count = 0;
 void add_constant(const(char)* name, int val) {
   assert(constants_count < MAX_CONSTANTS, "constants overflow");
   constants[constants_count].name = name;
-  constants[constants_count].val = val;
-  constants_count++;
+  constants[constants_count++].val = val;
 }
 
 /// Updates an existing compile-time constant or adds a new one if absent.
 void set_constant(const(char)* name, int val) {
-  for (int i = 0; i < constants_count; i++) {
-    if (strcmp(constants[i].name, name) == 0) {
-      constants[i].val = val;
-      return;
-    }
-  }
+  Constant* existing = find_by_name!Constant(&constants[0], constants_count, name);
+  if (existing) { existing.val = val; return; }
   add_constant(name, val);
 }
 
@@ -722,13 +674,10 @@ void set_constant(const(char)* name, int val) {
  * Returns: true if found (value written to val), false otherwise.
  */
 bool lookup_constant(const(Token)* ident, int* val) {
-  for (int i = 0; i < constants_count; i++) {
-    if (strlen(constants[i].name) == ident.len && strncmp(constants[i].name, ident.str, ident.len) == 0) {
-      *val = constants[i].val;
-      return true;
-    }
-  }
-  return false;
+  Constant* c = find_by_token!Constant(&constants[0], constants_count, ident);
+  if (!c) return false;
+  *val = c.val;
+  return true;
 }
 
 unittest {

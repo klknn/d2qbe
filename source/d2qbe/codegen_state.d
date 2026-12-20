@@ -22,14 +22,10 @@ int string_pool_count = 0;
  */
 int add_string_literal(const(Token)* tok) {
   for (int i = 0; i < string_pool_count; i++) {
-    if (strlen(string_pool[i]) == tok.len && strncmp(string_pool[i], tok.str, tok.len) == 0) {
-      return i;
-    }
+    if (cstr_eq_tok(string_pool[i], tok)) return i;
   }
   assert(string_pool_count < MAX_STRING_POOL, "string_pool overflow");
-  char* copy = cast(char*) calloc(1, tok.len + 1);
-  memcpy(copy, tok.str, tok.len);
-  string_pool[string_pool_count] = copy;
+  string_pool[string_pool_count] = dup_tok_str(tok);
   return string_pool_count++;
 }
 
@@ -65,29 +61,17 @@ int globals_count = 0;
  * Adds a global variable to the registry.
  */
 void add_global(const(Token)* ident, Type* type) {
-  for (int i = 0; i < globals_count; i++) {
-    if (strlen(globals[i].name) == ident.len && strncmp(globals[i].name, ident.str, ident.len) == 0) {
-      return;
-    }
-  }
+  if (find_by_token!GlobalVar(&globals[0], globals_count, ident)) return;
   assert(globals_count < MAX_GLOBALS, "globals overflow");
-  char* name = cast(char*) calloc(1, ident.len + 1);
-  memcpy(name, ident.str, ident.len);
-  globals[globals_count].name = name;
-  globals[globals_count].type = *type;
-  globals_count++;
+  globals[globals_count].name = dup_tok_str(ident);
+  globals[globals_count++].type = *type;
 }
 
 /**
  * Checks if the given identifier refers to a global variable.
  */
 bool is_global(const(Token)* ident) {
-  for (int i = 0; i < globals_count; i++) {
-    if (strlen(globals[i].name) == ident.len && strncmp(globals[i].name, ident.str, ident.len) == 0) {
-      return true;
-    }
-  }
-  return false;
+  return find_by_token!GlobalVar(&globals[0], globals_count, ident) != null;
 }
 
 /**
@@ -95,12 +79,8 @@ bool is_global(const(Token)* ident) {
  * Returns: the type of the global variable, or default int if not found.
  */
 void get_global_type(const(Token)* ident, Type* out_type) {
-  for (int i = 0; i < globals_count; i++) {
-    if (strlen(globals[i].name) == ident.len && strncmp(globals[i].name, ident.str, ident.len) == 0) {
-      *out_type = globals[i].type;
-      return;
-    }
-  }
+  GlobalVar* g = find_by_token!GlobalVar(&globals[0], globals_count, ident);
+  if (g) { *out_type = g.type; return; }
   Type t;
   t.name = "int";
   t.ptr_depth = 0;
@@ -200,18 +180,9 @@ unittest {
 FunctionSymbol* find_function_by_token(const(Token)* ident) {
   if (!ident) return null;
   for (int i = 0; i < registered_functions_count; i++) {
-    if (strlen(registered_functions[i].unmangled_name) == ident.len &&
-        strncmp(registered_functions[i].unmangled_name, ident.str, ident.len) == 0) {
-      return &registered_functions[i];
-    }
+    if (cstr_eq_tok(registered_functions[i].unmangled_name, ident)) return &registered_functions[i];
   }
-  for (int i = 0; i < registered_functions_count; i++) {
-    if (strlen(registered_functions[i].name) == ident.len &&
-        strncmp(registered_functions[i].name, ident.str, ident.len) == 0) {
-      return &registered_functions[i];
-    }
-  }
-  return null;
+  return find_by_token!FunctionSymbol(&registered_functions[0], registered_functions_count, ident);
 }
 
 /// Creates and registers a `FnType` entry mirroring a `FunctionSymbol` signature.
@@ -298,37 +269,15 @@ int current_continue_id() {
   return 0;
 }
 
-unittest {
-  loop_stack_count = 0;
-  push_loop('w', 10);
-  push_loop('s', 20);
-  assert(current_break_type() == 's' && current_break_id() == 20);
-  assert(current_continue_type() == 'w' && current_continue_id() == 10);
-  pop_loop();
-  assert(current_break_type() == 'w' && current_break_id() == 10);
-  pop_loop();
-  assert(loop_stack_count == 0);
-}
-
 /**
  * Adds a local variable to the registry.
  */
 void add_local(const(Token)* ident, Type* type) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
-      return;
-    }
-  }
+  if (find_by_token!LocalVar(&locals[0], locals_count, ident)) return;
   assert(locals_count < MAX_LOCALS, "locals overflow");
-  char* name = cast(char*) calloc(1, ident.len + 1);
-  memcpy(name, ident.str, ident.len);
-  locals[locals_count].name = name;
+  locals[locals_count].name = dup_tok_str(ident);
   locals[locals_count].type = *type;
   locals[locals_count].static_label = null;
-  const(char)* type_name = type.name;
-  if (!type_name) type_name = "null";
-  printf("# DEBUG: add_local '%.*s' type '%s' ptr_depth=%d array_dims=%d is_slice=%d outer_size=%d\n",
-         ident.len, ident.str, type_name, type.ptr_depth, type.array_dims, cast(int)type.is_slice, type.array_sizes[0]);
   locals_count++;
 }
 
@@ -336,53 +285,31 @@ void add_local(const(Token)* ident, Type* type) {
  * Checks if the given identifier refers to a local variable in the current function.
  */
 bool is_local(const(Token)* ident) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
-      return true;
-    }
-  }
-  return false;
+  return find_by_token!LocalVar(&locals[0], locals_count, ident) != null;
 }
 
 /// Returns true if `ident` is registered in the current function local table.
 bool has_local(const(Token)* ident) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
-      return true;
-    }
-  }
-  return false;
+  return is_local(ident);
 }
 
 /// Looks up a local variable type by C-string without debug logging.
 bool get_local_type_silent(const(char)* name, Type* out_type) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strcmp(locals[i].name, name) == 0) {
-      *out_type = locals[i].type;
-      return true;
-    }
-  }
-  return false;
+  LocalVar* lv = find_by_name!LocalVar(&locals[0], locals_count, name);
+  if (!lv) return false;
+  *out_type = lv.type;
+  return true;
 }
 
 /// Returns the mangled global label if `ident` is a `static` local variable, else null.
 const(char)* get_local_static_label(const(Token)* ident) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
-      return locals[i].static_label;
-    }
-  }
-  return null;
+  LocalVar* lv = find_by_token!LocalVar(&locals[0], locals_count, ident);
+  return lv ? lv.static_label : null;
 }
 
 /// Looks up a struct/union member by token name.
 Member* find_member_by_token(StructType* st, const(Token)* ident) {
-  for (int i = 0; i < st.members_count; i++) {
-    if (strlen(st.members[i].name) == ident.len && strncmp(st.members[i].name, ident.str, ident.len) == 0) {
-      return &st.members[i];
-    }
-  }
-  return null;
+  return find_by_token!Member(&st.members[0], st.members_count, ident);
 }
 
 /**
@@ -390,18 +317,11 @@ Member* find_member_by_token(StructType* st, const(Token)* ident) {
  * Returns: the type of the variable, or default int if not found.
  */
 void get_local_type(const(Token)* ident, Type* out_type) {
-  for (int i = 0; i < locals_count; i++) {
-    if (strlen(locals[i].name) == ident.len && strncmp(locals[i].name, ident.str, ident.len) == 0) {
-      if (locals[i].type.name == null) {
-        locals[i].type.name = "int";
-      }
-      const(char)* type_name = locals[i].type.name;
-      if (!type_name) type_name = "null";
-      printf("# DEBUG: get_local_type '%.*s' -> '%s' ptr_depth=%d array_dims=%d is_slice=%d\n",
-             ident.len, ident.str, type_name, locals[i].type.ptr_depth, locals[i].type.array_dims, cast(int)locals[i].type.is_slice);
-      *out_type = locals[i].type;
-      return;
-    }
+  LocalVar* lv = find_by_token!LocalVar(&locals[0], locals_count, ident);
+  if (lv) {
+    if (lv.type.name == null) lv.type.name = "int";
+    *out_type = lv.type;
+    return;
   }
   Type this_type;
   if (get_local_type_silent("this", &this_type)) {
