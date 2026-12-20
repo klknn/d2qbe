@@ -131,6 +131,8 @@ struct StructType {
   int alignment;
   bool is_union;
   const(char)* alias_this_member;
+  const(char)* tuple_field_name;
+  int tuple_field_count;
 }
 
 StructType[MAX_STRUCTS] registered_structs;

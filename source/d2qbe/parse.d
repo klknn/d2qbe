@@ -1210,6 +1210,26 @@ Node* parse_ident_primary(Token* tok) {
     }
   }
 
+  if (is_token("[")) {
+    ParseVar* this_pv = find_by_name!ParseVar(&parse_locals[0], parse_locals_count, "this");
+    StructType* this_st = (this_pv && this_pv.type.name != null) ? find_struct(this_pv.type.name) : null;
+    if (this_st && this_st.tuple_field_count > 0 && this_st.tuple_field_name != null &&
+        tok_eq(tok, this_st.tuple_field_name)) {
+      expect("[");
+      int k = eval_const_expr(expr());
+      expect("]");
+      if (k < 0 || k >= this_st.tuple_field_count) error_at(tok.str, "tuple field index out of bounds");
+      char* fname = cast(char*) calloc(1, 32);
+      snprintf(fname, 32, "_%d", k);
+      Node* this_n = new_node(NodeKind.NK_lvar);
+      this_n.ident = make_synth_token(TokenKind.TK_identifier, "this");
+      Node* dot = new_node(NodeKind.NK_dot);
+      dot.lhs = this_n;
+      dot.ident = make_synth_token(TokenKind.TK_identifier, fname);
+      return dot;
+    }
+  }
+
   Token* final_tok = tok;
   bool had_bang = false;
   if (is_token("!")) {
@@ -1303,6 +1323,23 @@ Node* parse_postfix(Node* node) {
         node = slice;
       } else {
         expect("]");
+        Type idx_base_t;
+        if (infer_expr_type(node, &idx_base_t) && idx_base_t.ptr_depth == 0 && idx_base_t.array_dims == 0 &&
+            !idx_base_t.is_slice && idx_base_t.name != null) {
+          StructType* idx_st = find_struct(idx_base_t.name);
+          if (idx_st && idx_st.tuple_field_count > 0 && idx_st.alias_this_member != null &&
+              idx_st.tuple_field_name != null && strcmp(idx_st.alias_this_member, idx_st.tuple_field_name) == 0) {
+            int k = eval_const_expr(start_expr);
+            if (k < 0 || k >= idx_st.tuple_field_count) error("tuple index out of bounds");
+            char* fname = cast(char*) calloc(1, 32);
+            snprintf(fname, 32, "_%d", k);
+            Node* tdot = new_node(NodeKind.NK_dot);
+            tdot.lhs = node;
+            tdot.ident = make_synth_token(TokenKind.TK_identifier, fname);
+            node = tdot;
+            continue;
+          }
+        }
         bool is_assign_lhs = is_token("=");
         if (!is_assign_lhs && token && token.kind == TokenKind.TK_reserved) {
           char[16] tmp_op;
@@ -1349,6 +1386,26 @@ Node* parse_postfix(Node* node) {
               continue;
             }
             error_at(prop.str, "unsupported tupleof property");
+          }
+        }
+      }
+      if (is_token("[")) {
+        Type exp_base_t;
+        if (infer_expr_type(node, &exp_base_t) && exp_base_t.name != null) {
+          StructType* exp_st = find_struct(exp_base_t.name);
+          if (exp_st && exp_st.tuple_field_count > 0 && exp_st.tuple_field_name != null &&
+              tok_eq(mem_tok, exp_st.tuple_field_name)) {
+            expect("[");
+            int k = eval_const_expr(expr());
+            expect("]");
+            if (k < 0 || k >= exp_st.tuple_field_count) error("tuple expand index out of bounds");
+            char* fname = cast(char*) calloc(1, 32);
+            snprintf(fname, 32, "_%d", k);
+            Node* edot = new_node(NodeKind.NK_dot);
+            edot.lhs = node;
+            edot.ident = make_synth_token(TokenKind.TK_identifier, fname);
+            node = edot;
+            continue;
           }
         }
       }
@@ -3220,6 +3277,8 @@ void parse_struct_or_union(bool is_union) {
   st.alignment = 1;
   st.is_union = is_union;
   st.alias_this_member = null;
+  st.tuple_field_name = null;
+  st.tuple_field_count = 0;
   
   expect("{");
   while (!consume("}")) {
@@ -3343,6 +3402,25 @@ void parse_struct_or_union(bool is_union) {
         st.alias_this_member = dup_tok_str(at_mem);
         continue;
       }
+      if (token.next && token.next.next && tok_eq(token.next.next, "=")) {
+        consume("alias");
+        Token* aname = expect_ident();
+        expect("=");
+        Token* tname = expect_ident();
+        expect(";");
+        TypeSeq* src_seq = find_type_seq(dup_tok_str(tname));
+        if (src_seq) {
+          int qsz = cast(int) strlen(name) + aname.len + 4;
+          char* qname = cast(char*) calloc(1, qsz);
+          snprintf(qname, qsz, "%s__%.*s", name, aname.len, aname.str);
+          if (src_seq.has_arg_items) {
+            register_arg_seq(qname, &src_seq.arg_items[0], src_seq.count);
+          } else {
+            register_type_seq(qname, &src_seq.items[0], src_seq.count);
+          }
+        }
+        continue;
+      }
     }
     if (is_token("this")) {
       consume("this");
@@ -3439,6 +3517,36 @@ void parse_struct_or_union(bool is_union) {
     
     char* mem_name = cast(char*) calloc(1, mem_ident.len + 1);
     memcpy(mem_name, mem_ident.str, mem_ident.len);
+
+    TypeSeq* field_seq = (t.ptr_depth == 0 && t.array_dims == 0 && !t.is_slice && t.name != null)
+                         ? find_type_seq(t.name) : null;
+    if (field_seq) {
+      st.tuple_field_name = mem_name;
+      st.tuple_field_count = field_seq.count;
+      for (int fk = 0; fk < field_seq.count; fk++) {
+        char* ename = cast(char*) calloc(1, 32);
+        snprintf(ename, 32, "_%d", fk);
+        Type ft = field_seq.items[fk];
+        int fsz = get_type_size(&ft);
+        int fal = get_type_alignment(&ft);
+        Member fm;
+        fm.name = ename;
+        fm.type = ft;
+        fm.default_init = null;
+        if (is_union) {
+          fm.offset = 0;
+          if (fsz > st.size) st.size = fsz;
+        } else {
+          st.size = ((st.size + fal - 1) / fal) * fal;
+          fm.offset = st.size;
+          st.size = st.size + fsz;
+        }
+        assert(st.members_count < MAX_STRUCT_MEMBERS, "struct members overflow");
+        st.members[st.members_count++] = fm;
+        if (fal > st.alignment) st.alignment = fal;
+      }
+      continue;
+    }
     
     int mem_size = get_type_size(&t);
     int mem_align = get_type_alignment(&t);

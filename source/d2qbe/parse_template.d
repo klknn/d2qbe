@@ -564,6 +564,20 @@ void parse_single_template_arg(TemplateArg* dst) {
     Token* cp = token;
     Type cand_t;
     parse_type(&cand_t);
+    if (is_token(".") && token.next && token.next.kind == TokenKind.TK_identifier && cand_t.name != null) {
+      char[256] qseq;
+      snprintf(&qseq[0], 256, "%s__%.*s", cand_t.name, token.next.len, token.next.str);
+      TypeSeq* mseq = find_type_seq(&qseq[0]);
+      if (mseq) {
+        token = token.next.next;
+        if (is_token(",") || is_token(")") || at_eof()) {
+          dst.kind = TemplateArgKind.TA_type;
+          dst.is_value = false;
+          init_plain_type(&dst.type_val, mseq.name);
+          return;
+        }
+      }
+    }
     if (is_token(",") || is_token(")") || at_eof()) {
       dst.kind = TemplateArgKind.TA_type;
       dst.is_value = false;

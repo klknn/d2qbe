@@ -82,8 +82,8 @@ int test_ref_unpack() {
     auto (ref ta, ref tb) = t;
     ta = 77;
     tb = 8.5;
-    assert(t._0 == 77);
-    assert(t._1 == 8.5);
+    assert(t[0] == 77);
+    assert(t[1] == 8.5);
 
     return 0;
 }
