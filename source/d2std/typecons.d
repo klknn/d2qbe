@@ -1,8 +1,8 @@
 /**
- * Minimal `-betterC` `typecons`-style library for d2qbe:
- *   - `Tuple!(Types...)` with `_0`, `_1`, ... fields, variadic constructor, and `opEquals`
+ * Minimal `-betterC` `std.typecons`-compatible library for d2qbe:
+ *   - `Tuple!(Types...)` with `_0`, `_1`, ... fields and variadic constructor
  *   - `tuple(args...)` factory using variadic IFTI
- *   - `Nullable!T` optional value wrapper
+ *   - `Nullable!T` optional value wrapper and `nullable(v)` factory
  *
  * Compatible with both `d2qbe` and `ldc2 -betterC -Isource`.
  */
@@ -11,10 +11,6 @@ module d2std.typecons;
 string _d2std_itoa(int n) {
   if (n < 10) return "0123456789"[n .. n + 1];
   return _d2std_itoa(n / 10) ~ "0123456789"[n % 10 .. n % 10 + 1];
-}
-
-bool _d2std_eq(T)(T a, T b) {
-  return a == b;
 }
 
 struct Tuple(Types...) {
@@ -95,6 +91,11 @@ struct Nullable(T) {
     _isNull = true;
   }
 
+  void opAssign(T v) {
+    _value = v;
+    _isNull = false;
+  }
+
   bool opEquals(Nullable!T rhs) {
     if (_isNull && rhs._isNull) return true;
     if (_isNull != rhs._isNull) return false;
@@ -102,12 +103,16 @@ struct Nullable(T) {
   }
 }
 
+Nullable!T nullable(T)(T v) {
+  return Nullable!T(v);
+}
+
 unittest {
   Nullable!int n_empty;
   assert(n_empty.isNull());
   assert(n_empty.get(99) == 99);
 
-  Nullable!int n_val = Nullable!int(42);
+  auto n_val = nullable(42);
   assert(!n_val.isNull());
   assert(n_val.get() == 42);
   assert(n_val.get(99) == 42);
@@ -115,4 +120,6 @@ unittest {
   n_val.nullify();
   assert(n_val.isNull());
   assert(n_val == n_empty);
+  n_val = 77;
+  assert(!n_val.isNull() && n_val.get() == 77);
 }

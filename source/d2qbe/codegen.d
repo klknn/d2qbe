@@ -213,7 +213,7 @@ int gen_slice_addr(Node* node) {
     return emit_str_literal_slice(node);
   }
   if (node.kind == NodeKind.NK_slice || node.kind == NodeKind.NK_funcall ||
-      node.kind == NodeKind.NK_ternary) {
+      node.kind == NodeKind.NK_ternary || node.kind == NodeKind.NK_cat) {
     return gen(node);
   }
   return gen_addr(node);
@@ -2451,14 +2451,23 @@ int gen_cast(Node* node) {
 
 /// Emits active RAII/`scope(exit)` cleanups followed by the QBE `ret` instruction.
 int gen_return(Node* node) {
-    if (node.lhs) {
+    bool is_void_fn = !current_fn.return_type.is_ref && current_fn.return_type.ptr_depth == 0 &&
+                      !current_fn.return_type.is_slice && current_fn.return_type.name != null &&
+                      strcmp(current_fn.return_type.name, "void") == 0;
+    if (node.lhs && !is_void_fn) {
       Node* ret_expr = current_fn.return_type.is_ref ? node.lhs : unwrap_alias_this(node.lhs, &current_fn.return_type);
       bool is_struct_ret = !current_fn.return_type.is_ref && current_fn.return_type.ptr_depth == 0 &&
                            !current_fn.return_type.is_slice && current_fn.return_type.name != null &&
                            find_struct(current_fn.return_type.name) != null;
-      int lhs = (current_fn.return_type.is_ref ||
-                 (is_struct_ret && ret_expr.kind != NodeKind.NK_funcall && ret_expr.kind != NodeKind.NK_ternary))
-          ? gen_addr(ret_expr) : gen(ret_expr);
+      int lhs = 0;
+      if (current_fn.return_type.is_slice) {
+        lhs = gen_slice_addr(ret_expr);
+      } else if (current_fn.return_type.is_ref ||
+                 (is_struct_ret && ret_expr.kind != NodeKind.NK_funcall && ret_expr.kind != NodeKind.NK_ternary)) {
+        lhs = gen_addr(ret_expr);
+      } else {
+        lhs = gen(ret_expr);
+      }
       char lhs_type = get_reg_type(lhs);
       char fn_ret_type = qbe_type_for_type(&current_fn.return_type);
       if (fn_ret_type == 'l' && lhs_type == 'w') {
@@ -2494,6 +2503,9 @@ int gen_return(Node* node) {
       printf("  ret %%t%d\n", lhs);
       return lhs;
     } else {
+      if (node.lhs && is_void_fn) {
+        gen(node.lhs);
+      }
       for (int i = active_raii_stack_count - 1; i >= 0; i--) {
         Node* cleanup_node = active_raii_stack[i];
         if (cleanup_node.kind == NodeKind.NK_scope_exit) {

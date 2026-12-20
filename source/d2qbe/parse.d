@@ -1122,9 +1122,9 @@ Node* parse_type_expr() {
   node.ident = fn_tok;
   expect("(");
   parse_call_args(node);
-  if (find_struct(t.name) != null && find_template(fn_tok.str) != null) {
-    char* ifti_ctor = try_instantiate_ifti(fn_tok.str, node, null, 0);
-    if (ifti_ctor) node.ident = make_synth_token(TokenKind.TK_identifier, ifti_ctor);
+  if (find_template(fn_tok.str) != null) {
+    char* ifti_fn = try_instantiate_ifti(fn_tok.str, node, null, 0);
+    if (ifti_fn) node.ident = make_synth_token(TokenKind.TK_identifier, ifti_fn);
   }
   return node;
 }
@@ -1270,18 +1270,18 @@ Node* parse_ident_primary(Token* tok) {
       recv.ident = final_tok;
       Node* op_call = try_lower_struct_call(recv, node);
       if (op_call) return op_call;
-      char* bname = dup_tok_str(final_tok);
-      if (find_template(bname) != null) {
-        bool has_fn = (find_function(bname) != null);
-        if (!has_fn) {
-          for (int fi = 0; fi < registered_functions_count; fi++) {
-            if (strcmp(registered_functions[fi].unmangled_name, bname) == 0) { has_fn = true; break; }
-          }
+    }
+    char* bname = dup_tok_str(final_tok);
+    if (find_template(bname) != null) {
+      bool has_fn = (find_function(bname) != null);
+      if (!has_fn) {
+        for (int fi = 0; fi < registered_functions_count; fi++) {
+          if (strcmp(registered_functions[fi].unmangled_name, bname) == 0) { has_fn = true; break; }
         }
-        if (!has_fn) {
-          char* ifti_name = try_instantiate_ifti(bname, node, null, 0);
-          if (ifti_name) final_tok = make_synth_token(TokenKind.TK_identifier, ifti_name);
-        }
+      }
+      if (!has_fn) {
+        char* ifti_name = try_instantiate_ifti(bname, node, null, 0);
+        if (ifti_name) final_tok = make_synth_token(TokenKind.TK_identifier, ifti_name);
       }
     }
   }
@@ -1440,11 +1440,41 @@ Node* parse_postfix(Node* node) {
           TemplateSymbol* utmpl = match_template_overload(ukey, &m_expl_args[0], m_expl_count);
           if (utmpl) {
             char* umangled = instantiate_template_with_args(utmpl, &m_expl_args[0], m_expl_count);
+            if (find_template(umangled) != null) {
+              Node* ucall = new_node(NodeKind.NK_funcall);
+              NodeList* utail = push_back(&ucall.args, node);
+              for (NodeList* ca = &call.args; ca && ca.value; ca = ca.next) {
+                utail = push_back(utail, ca.value);
+              }
+              char* final_m = try_instantiate_ifti(umangled, ucall, null, 0);
+              if (final_m) {
+                ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+                node = ucall;
+                continue;
+              }
+            }
             dot_node.ident = make_synth_token(TokenKind.TK_identifier, umangled);
           }
         }
         node = call;
       } else {
+        if (method_had_bang) {
+          char* ukey = dup_tok_str(mem_tok);
+          TemplateSymbol* utmpl = match_template_overload(ukey, &m_expl_args[0], m_expl_count);
+          if (utmpl) {
+            char* umangled = instantiate_template_with_args(utmpl, &m_expl_args[0], m_expl_count);
+            if (find_template(umangled) != null) {
+              Node* ucall = new_node(NodeKind.NK_funcall);
+              push_back(&ucall.args, node);
+              char* final_m = try_instantiate_ifti(umangled, ucall, null, 0);
+              if (final_m) {
+                ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+                node = ucall;
+                continue;
+              }
+            }
+          }
+        }
         node = dot_node;
       }
     } else if (consume("(")) {
@@ -2140,6 +2170,17 @@ Node* parse_assign() {
       if (ia_call) return ia_call;
       Node* idx_ref = try_lower_struct_op("opIndex", null, lhs.lhs, lhs.rhs);
       if (idx_ref) return new_node_binop(NodeKind.NK_assign, idx_ref, rhs);
+    }
+    Type lhs_at;
+    Type rhs_at;
+    bool same_struct = infer_expr_type(lhs, &lhs_at) && infer_expr_type(rhs, &rhs_at) &&
+                       lhs_at.ptr_depth == 0 && rhs_at.ptr_depth == 0 &&
+                       !lhs_at.is_slice && !rhs_at.is_slice &&
+                       lhs_at.name != null && rhs_at.name != null &&
+                       strcmp(lhs_at.name, rhs_at.name) == 0;
+    if (!same_struct) {
+      Node* oa_call = try_lower_struct_op("opAssign", null, lhs, rhs);
+      if (oa_call) return oa_call;
     }
     lhs = new_node_binop(NodeKind.NK_assign, lhs, rhs);
   }
@@ -3170,7 +3211,9 @@ void parse_struct_or_union(bool is_union) {
 
   register_type(name);
   
-  StructType st;
+  assert(registered_structs_count < MAX_STRUCTS, "registered_structs overflow");
+  int st_idx = registered_structs_count++;
+  StructType* st = &registered_structs[st_idx];
   st.name = name;
   st.members_count = 0;
   st.size = 0;
@@ -3362,7 +3405,11 @@ void parse_struct_or_union(bool is_union) {
 
     bool is_ret_ref = consume("ref");
     Type t;
-    parse_type(&t);
+    if (consume("auto")) {
+      t.name = "auto";
+    } else {
+      parse_type(&t);
+    }
     t.is_ref = is_ret_ref;
     Token* mem_ident = consume_ident();
     if (!mem_ident) error_at(token.str, "member name expected");
@@ -3419,9 +3466,6 @@ void parse_struct_or_union(bool is_union) {
   }
   
   st.size = ((st.size + st.alignment - 1) / st.alignment) * st.alignment;
-  
-  assert(registered_structs_count < MAX_STRUCTS, "registered_structs overflow");
-  registered_structs[registered_structs_count++] = st;
 }
 
 void parse_struct() {
@@ -3685,6 +3729,40 @@ unittest {
  * Parses a function declaration or definition.
  * EBNF: defun = Type ident "(" parameters? ")" (stmt | ";")
  */
+/// Walks a function body AST to infer the return type of an `auto` function.
+void collect_return_type(Node* n, Type* out_t, bool* found) {
+  if (!n || n.kind == NodeKind.NK_lambda || n.kind == NodeKind.NK_defun) return;
+  if (n.kind == NodeKind.NK_return_) {
+    if (n.lhs != null) {
+      Type rt;
+      if (infer_expr_type(n.lhs, &rt) && rt.name != null &&
+          !(rt.ptr_depth == 0 && !rt.is_slice && rt.array_dims == 0 && strcmp(rt.name, "void") == 0)) {
+        if (!*found) {
+          *out_t = rt;
+          *found = true;
+        } else if (out_t.ptr_depth == 0 && !out_t.is_slice && rt.ptr_depth == 0 && !rt.is_slice) {
+          if (strcmp(rt.name, "double") == 0 && strcmp(out_t.name, "double") != 0) {
+            *out_t = rt;
+          } else if (strcmp(rt.name, "float") == 0 && strcmp(out_t.name, "double") != 0 && strcmp(out_t.name, "float") != 0) {
+            *out_t = rt;
+          } else if (strcmp(rt.name, "long") == 0 && strcmp(out_t.name, "int") == 0) {
+            *out_t = rt;
+          }
+        }
+      }
+    }
+    return;
+  }
+  if (n.kind == NodeKind.NK_block) {
+    for (NodeList* st = &n.statements; st && st.value; st = st.next) {
+      collect_return_type(st.value, out_t, found);
+    }
+    return;
+  }
+  collect_return_type(n.then, out_t, found);
+  collect_return_type(n.else_, out_t, found);
+}
+
 Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name, bool is_extern_c) {
   Node* node = new_node(NodeKind.NK_defun);
   node.ident = func_name;
@@ -3825,6 +3903,15 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     scope(exit) current_function_name = saved_fn_name;
     node.then = stmt();
     node.is_decl_only = false;
+    if (node.return_type.name != null && strcmp(node.return_type.name, "auto") == 0) {
+      Type inferred;
+      bool found_ret = false;
+      collect_return_type(node.then, &inferred, &found_ret);
+      if (!found_ret) inferred.name = "void";
+      inferred.is_ref = node.return_type.is_ref;
+      node.return_type = inferred;
+      if (fs_reg) fs_reg.return_type = inferred;
+    }
   }
   return node;
 }
@@ -4005,6 +4092,12 @@ void parse_top_level() {
     Token* ident = consume_ident();
     if (!ident) {
       error_at(token.str, "identifier expected at top level");
+    }
+    if (is_token("(")) {
+      Type auto_t;
+      auto_t.name = "auto";
+      add_to_code(parse_function(&auto_t, ident, null, false));
+      return;
     }
     Node* gvar = new_node(NodeKind.NK_gvar_decl);
     gvar.type.name = "auto";

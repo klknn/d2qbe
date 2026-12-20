@@ -972,13 +972,21 @@ void parse_template_body_decl(const(char)* ns_prefix, const(char)* struct_name) 
       return;
     }
   }
+  if (is_shorthand_fn_template(token)) {
+    parse_shorthand_fn_template(struct_name);
+    return;
+  }
   if (!is_type_name(token.str, token.len) && !is_type_qualifier(token.str, token.len) &&
-      !is_token("ref") && !is_type_start(token)) {
+      !is_token("ref") && !is_token("auto") && !is_type_start(token)) {
     error_at(token.str, "invalid declaration in template body");
   }
   bool is_ref_ret = consume("ref");
   Type decl_type;
-  parse_type(&decl_type);
+  if (consume("auto")) {
+    decl_type.name = "auto";
+  } else {
+    parse_type(&decl_type);
+  }
   if (is_ref_ret) decl_type.is_ref = true;
   Token* decl_ident = consume_ident();
   if (!decl_ident) error_at(token.str, "identifier expected in template body");
@@ -1308,6 +1316,7 @@ unittest {
 /// Skips a shorthand function template return type starting at `t`, returning the token after it or null.
 Token* skip_shorthand_ret_type(Token* t) {
   if (t && t.len == 3 && strncmp(t.str, "ref", 3) == 0) t = t.next;
+  if (t && t.len == 4 && strncmp(t.str, "auto", 4) == 0) return t.next;
   while (t && is_type_qualifier(t.str, t.len)) {
     t = t.next;
     if (t && t.len == 1 && t.str[0] == '(') {
