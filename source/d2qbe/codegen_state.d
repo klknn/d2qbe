@@ -83,11 +83,6 @@ void get_global_type(const(Token)* ident, Type* out_type) {
   if (g) { *out_type = g.type; return; }
   Type t;
   t.name = "int";
-  t.ptr_depth = 0;
-  t.array_dims = 0;
-  t.is_slice = false;
-  t.is_ref = false;
-  t.fn_type_id = 0;
   *out_type = t;
 }
 
@@ -126,27 +121,31 @@ char qbe_address_type() {
 /// Returns true if `t` is a 64-bit integer scalar (`long`, `ulong`, `size_t`, `ptrdiff_t`).
 bool is_64bit_int_type(Type* t) {
   if (!t || !t.name || t.ptr_depth > 0 || t.is_slice || t.array_dims > 0) return false;
-  if (strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return true;
-  if ((strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) && target_pointer_size() == 8) return true;
-  return false;
+  switch (t.name[0 .. strlen(t.name)]) {
+    case "long": case "ulong": return true;
+    case "size_t": case "ptrdiff_t": return target_pointer_size() == 8;
+    default: return false;
+  }
 }
 
 /// Returns true if `t` is an unsigned integer or character type.
 bool is_unsigned_type(Type* t) {
   if (!t || !t.name) return false;
   if (t.ptr_depth > 0) return true;
-  return strcmp(t.name, "ubyte") == 0 || strcmp(t.name, "ushort") == 0 ||
-         strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 ||
-         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "char") == 0 ||
-         strcmp(t.name, "wchar") == 0 || strcmp(t.name, "dchar") == 0 ||
-         strcmp(t.name, "bool") == 0;
+  switch (t.name[0 .. strlen(t.name)]) {
+    case "ubyte": case "ushort": case "uint": case "ulong":
+    case "size_t": case "char": case "wchar": case "dchar": case "bool": return true;
+    default: return false;
+  }
 }
 
 /// Returns true if `t` requires unsigned division/modulo/comparison ops in QBE.
 bool is_unsigned_arith_type(Type* t) {
   if (!t || !t.name || t.ptr_depth > 0) return false;
-  return strcmp(t.name, "uint") == 0 || strcmp(t.name, "ulong") == 0 ||
-         strcmp(t.name, "size_t") == 0 || strcmp(t.name, "dchar") == 0;
+  switch (t.name[0 .. strlen(t.name)]) {
+    case "uint": case "ulong": case "size_t": case "dchar": return true;
+    default: return false;
+  }
 }
 
 /// Maps a D `Type` to its QBE base type (`w`, `l`, `s`, or `d`).
@@ -154,10 +153,11 @@ char qbe_type_for_type(Type* t) {
   if (t.is_ref || t.ptr_depth > 0 || t.fn_type_id > 0 || t.is_slice || (t.name != null && find_struct(t.name) != null)) {
     return qbe_address_type();
   }
-  if (strcmp(t.name, "float") == 0) return 's';
-  if (strcmp(t.name, "double") == 0) return 'd';
-  if (is_64bit_int_type(t)) return 'l';
-  return 'w';
+  switch (t.name[0 .. strlen(t.name)]) {
+    case "float": return 's';
+    case "double": return 'd';
+    default: return is_64bit_int_type(t) ? 'l' : 'w';
+  }
 }
 
 unittest {

@@ -121,8 +121,7 @@ void parse_alias() {
   if (token.kind == TokenKind.TK_identifier && !is_type_qualifier(token.str, token.len)) {
     Token* saved_rhs = token;
     Token* rhs_tok = consume_ident();
-    char* rhs_base = cast(char*) calloc(1, rhs_tok.len + 1);
-    memcpy(rhs_base, rhs_tok.str, rhs_tok.len);
+    char* rhs_base = dup_tok_str(rhs_tok);
     char* rhs_name = rhs_base;
     if (is_token("!")) {
       rhs_name = resolve_template_instantiation(rhs_base);
@@ -181,16 +180,7 @@ unittest {
  */
 void parse_type(Type* out_type) {
   Type t;
-  t.name = null;
-  t.ptr_depth = 0;
-  t.array_dims = 0;
-  t.is_slice = false;
-  t.is_ref = false;
-  t.fn_type_id = 0;
-  t.qualifiers = 0;
-  for (int i = 0; i < 5; i++) {
-    t.array_sizes[i] = 0;
-  }
+  for (int i = 0; i < 5; i++) t.array_sizes[i] = 0;
   int outer_quals = 0;
   bool is_const_paren = false;
   while (is_type_qualifier(token.str, token.len)) {
@@ -227,8 +217,7 @@ void parse_type(Type* out_type) {
       if (!base_tok) {
         error_at(token.str, "type name expected");
       }
-      char* base_name = cast(char*) calloc(1, base_tok.len + 1);
-      memcpy(base_name, base_tok.str, base_tok.len);
+      char* base_name = dup_tok_str(base_tok);
 
       char* name;
       if (is_token("!")) {
@@ -2543,20 +2532,25 @@ Node* parse_switch_stmt() {
   expect(")");
   node.rhs = stmt();
   if (node.rhs && node.rhs.kind == NodeKind.NK_block) {
-    bool check_terminator = false;
+    bool in_case = false;
+    bool has_stmt = false;
     for (NodeList* curr = &node.rhs.statements; curr; curr = curr.next) {
       if (!curr.value) continue;
       if (curr.value.kind == NodeKind.NK_case_ || curr.value.kind == NodeKind.NK_default_) {
-        if (check_terminator) {
+        if (in_case && has_stmt) {
           error_at(token.str, "switch case fallthrough is disallowed; case must end with break, return, or continue");
         }
-        check_terminator = true;
+        in_case = true;
+        has_stmt = false;
       } else if (curr.value.kind == NodeKind.NK_break_ || curr.value.kind == NodeKind.NK_return_ ||
                  curr.value.kind == NodeKind.NK_continue_ || curr.value.kind == NodeKind.NK_goto) {
-        check_terminator = false;
+        in_case = false;
+        has_stmt = false;
+      } else if (in_case) {
+        has_stmt = true;
       }
     }
-    if (check_terminator) {
+    if (in_case && has_stmt) {
       error_at(token.str, "switch case fallthrough is disallowed; last case must end with break, return, or continue");
     }
   }

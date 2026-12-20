@@ -196,12 +196,6 @@ void register_enum(const(char)* name, Type* base_type) {
   } else {
     Type def_t;
     def_t.name = "int";
-    def_t.ptr_depth = 0;
-    def_t.array_dims = 0;
-    def_t.is_slice = false;
-    def_t.is_ref = false;
-    def_t.fn_type_id = 0;
-    def_t.qualifiers = 0;
     dst.base_type = def_t;
   }
 }
@@ -732,11 +726,11 @@ void register_type(const(char)* name) {
 
 /// Returns true if `str[0..len]` is a D type qualifier (`const`, `immutable`, `inout`, `shared`).
 bool is_type_qualifier(const(char)* str, int len) {
-  if (len == 5 && strncmp(str, "const", 5) == 0) return true;
-  if (len == 9 && strncmp(str, "immutable", 9) == 0) return true;
-  if (len == 5 && strncmp(str, "inout", 5) == 0) return true;
-  if (len == 6 && strncmp(str, "shared", 6) == 0) return true;
-  return false;
+  if (!str || len <= 0) return false;
+  switch (str[0 .. len]) {
+    case "const": case "immutable": case "inout": case "shared": return true;
+    default: return false;
+  }
 }
 
 /// Consumes a leading type qualifier token if present.
@@ -839,44 +833,36 @@ bool is_delegate_type(Type* t) {
   return ft != null && ft.is_delegate;
 }
 
+/// Returns the byte size of a built-in scalar type name, or 0 if not a primitive.
+int primitive_type_size(const(char)* name) {
+  if (!name) return 0;
+  switch (name[0 .. strlen(name)]) {
+    case "char": case "bool": case "byte": case "ubyte": case "void": return 1;
+    case "short": case "ushort": case "wchar": return 2;
+    case "int": case "uint": case "dchar": case "float": return 4;
+    case "double": case "long": case "ulong": return 8;
+    case "size_t": case "ptrdiff_t": return target_pointer_size();
+    default: return 0;
+  }
+}
+
 /// Computes the target-aware byte size of `t` (scalars, pointers, slices, arrays, structs/unions).
 int get_type_size(Type* t) {
-  if (t.is_slice) {
-    return target_pointer_size() * 2;
-  }
+  if (t.is_slice) return target_pointer_size() * 2;
   int base_size;
   if (t.ptr_depth > 0) {
     base_size = target_pointer_size();
   } else if (t.fn_type_id > 0) {
     FnType* ft = get_fn_type(t.fn_type_id);
-    if (ft && ft.is_delegate) {
-      base_size = target_pointer_size() * 2;
-    } else {
-      base_size = target_pointer_size();
-    }
+    base_size = (ft && ft.is_delegate) ? target_pointer_size() * 2 : target_pointer_size();
   } else {
-    base_size = 4;
-    if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) base_size = 4;
-    else if (strcmp(t.name, "float") == 0) base_size = 4;
-    else if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) base_size = 8;
-    else if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) base_size = 1;
-    else if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) base_size = 2;
-    else if (strcmp(t.name, "void") == 0) base_size = 1;
-    else if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) base_size = target_pointer_size();
-    else {
+    base_size = primitive_type_size(t.name);
+    if (base_size == 0) {
       StructType* st = find_struct(t.name);
-      if (st) {
-        base_size = st.size;
-      }
+      base_size = st ? st.size : 4;
     }
   }
-  if (t.array_dims > 0) {
-    int total_size = base_size;
-    for (int i = 0; i < t.array_dims; i++) {
-      total_size = total_size * t.array_sizes[i];
-    }
-    return total_size;
-  }
+  for (int i = 0; i < t.array_dims; i++) base_size = base_size * t.array_sizes[i];
   return base_size;
 }
 
@@ -884,56 +870,34 @@ int get_type_size(Type* t) {
  * Computes the alignment requirement in bytes of a D type.
  */
 int get_type_alignment(Type* t) {
-  if (t.is_slice) return target_pointer_size();
-  if (t.ptr_depth > 0 || t.fn_type_id > 0) return target_pointer_size();
-  if (strcmp(t.name, "int") == 0 || strcmp(t.name, "uint") == 0 || strcmp(t.name, "dchar") == 0) return 4;
-  if (strcmp(t.name, "float") == 0) return 4;
-  if (strcmp(t.name, "double") == 0 || strcmp(t.name, "long") == 0 || strcmp(t.name, "ulong") == 0) return 8;
-  if (strcmp(t.name, "size_t") == 0 || strcmp(t.name, "ptrdiff_t") == 0) return target_pointer_size();
-  if (strcmp(t.name, "char") == 0 || strcmp(t.name, "bool") == 0 || strcmp(t.name, "byte") == 0 || strcmp(t.name, "ubyte") == 0) return 1;
-  if (strcmp(t.name, "short") == 0 || strcmp(t.name, "ushort") == 0 || strcmp(t.name, "wchar") == 0) return 2;
+  if (t.is_slice || t.ptr_depth > 0 || t.fn_type_id > 0) return target_pointer_size();
+  int psz = primitive_type_size(t.name);
+  if (psz > 0) return psz;
   StructType* st = find_struct(t.name);
-  if (st) {
-    return st.alignment;
-  }
-  return 4;
+  return st ? st.alignment : 4;
 }
 
 /// Looks up a registered `alias` symbol by name.
 TypeAlias* find_alias(const(char)* name) {
   for (int i = 0; i < registered_aliases_count; i++) {
-    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
-      return &registered_aliases[i];
-    }
+    if (strcmp(registered_aliases[i].alias_name, name) == 0) return &registered_aliases[i];
   }
   return null;
 }
 
 /// Registers or updates a type alias (used for scoped `is(...)` pattern bindings).
 void set_alias(const(char)* name, Type* target) {
-  for (int i = 0; i < registered_aliases_count; i++) {
-    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
-      registered_aliases[i].target_type = *target;
-      return;
-    }
-  }
+  TypeAlias* existing = find_alias(name);
+  if (existing) { existing.target_type = *target; return; }
   assert(registered_aliases_count < MAX_ALIASES, "registered_aliases overflow");
   registered_aliases[registered_aliases_count].alias_name = name;
-  registered_aliases[registered_aliases_count].target_type = *target;
-  registered_aliases_count++;
+  registered_aliases[registered_aliases_count++].target_type = *target;
 }
 
 /// Registers a new `alias name = target;` mapping in `registered_aliases`.
 void register_alias(const(char)* name, Type* target) {
-  for (int i = 0; i < registered_aliases_count; i++) {
-    if (strcmp(registered_aliases[i].alias_name, name) == 0) {
-      error("duplicate alias definition");
-    }
-  }
-  assert(registered_aliases_count < MAX_ALIASES, "registered_aliases overflow");
-  registered_aliases[registered_aliases_count].alias_name = name;
-  registered_aliases[registered_aliases_count].target_type = *target;
-  registered_aliases_count++;
+  if (find_alias(name)) error("duplicate alias definition");
+  set_alias(name, target);
 }
 
 struct NodeList {

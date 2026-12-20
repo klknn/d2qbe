@@ -715,99 +715,7 @@ FunctionSymbol* resolve_overload_by_nodes(const(char)* base_name, NodeList* args
     arg_is_lval[idx] = is_lvalue_node(args.value);
     idx++;
   }
-
-  FunctionSymbol* best_candidate = null;
-  int best_score = 99999;
-
-  for (int i = 0; i < registered_functions_count; i++) {
-    FunctionSymbol* fs = &registered_functions[i];
-    if (strcmp(fs.unmangled_name, base_name) != 0 && strcmp(fs.name, base_name) != 0) {
-      continue;
-    }
-
-    int fs_num_params = fs.num_params;
-    int fs_min_params = fs.min_params;
-    int start_param = 0;
-    if (fs.is_member) {
-      fs_num_params = fs_num_params - 1;
-      fs_min_params = fs_min_params - 1;
-      start_param = 1;
-    }
-
-    if (fs.is_variadic) {
-      if (num_args < fs_min_params) continue;
-    } else {
-      if (num_args < fs_min_params || num_args > fs_num_params) continue;
-    }
-
-    int total_score = (fs_num_params - num_args > 0) ? (fs_num_params - num_args) : 0;
-    bool compatible = true;
-    int check_count = num_args < fs_num_params ? num_args : fs_num_params;
-    for (int j = 0; j < check_count; j++) {
-      Type* p = &fs.params_types[start_param + j];
-      Type* a = &arg_types[j];
-      int param_score = 999;
-
-      if (p.is_ref) {
-        if (strcmp(p.name, a.name) == 0 &&
-            p.ptr_depth == a.ptr_depth &&
-            p.is_slice == a.is_slice &&
-            p.array_dims == a.array_dims) {
-          param_score = arg_is_lval[j] ? 0 : 100;
-        }
-      } else if (p.is_slice) {
-        if (a.is_slice && strcmp(p.name, a.name) == 0 && p.ptr_depth == a.ptr_depth) {
-          param_score = 1;
-        } else if (a.is_slice) {
-          param_score = 2;
-        }
-      } else if (p.ptr_depth > 0) {
-        if ((a.ptr_depth > 0 || a.array_dims > 0) && strcmp(p.name, a.name) == 0) {
-          param_score = 1;
-        } else if (a.ptr_depth > 0 || a.array_dims > 0) {
-          param_score = 2;
-        } else if (strcmp(a.name, "int") == 0 || strcmp(a.name, "size_t") == 0) {
-          param_score = 3;
-        }
-      } else if (strcmp(p.name, "double") == 0) {
-        if (a.ptr_depth == 0 && strcmp(a.name, "double") == 0) param_score = 1;
-        else if (a.ptr_depth == 0 && strcmp(a.name, "float") == 0) param_score = 2;
-        else if (a.ptr_depth == 0 && !a.is_slice && !find_struct(a.name)) param_score = 3;
-      } else if (strcmp(p.name, "float") == 0) {
-        if (a.ptr_depth == 0 && strcmp(a.name, "float") == 0) param_score = 1;
-        else if (a.ptr_depth == 0 && strcmp(a.name, "double") == 0) param_score = 2;
-        else if (a.ptr_depth == 0 && !a.is_slice && !find_struct(a.name)) param_score = 3;
-      } else if (strcmp(p.name, "int") == 0 || strcmp(p.name, "uint") == 0 || strcmp(p.name, "size_t") == 0 || strcmp(p.name, "ushort") == 0) {
-        if (a.ptr_depth == 0 && strcmp(a.name, p.name) == 0) param_score = 1;
-        else if (a.ptr_depth == 0 && (strcmp(a.name, "int") == 0 || strcmp(a.name, "uint") == 0 || strcmp(a.name, "char") == 0 || strcmp(a.name, "bool") == 0 || strcmp(a.name, "ubyte") == 0 || strcmp(a.name, "ushort") == 0 || strcmp(a.name, "size_t") == 0)) param_score = 2;
-        else if (a.ptr_depth > 0) param_score = 3;
-        else if (a.ptr_depth == 0 && (strcmp(a.name, "float") == 0 || strcmp(a.name, "double") == 0)) param_score = 4;
-      } else if (strcmp(p.name, "char") == 0 || strcmp(p.name, "bool") == 0 || strcmp(p.name, "ubyte") == 0) {
-        if (a.ptr_depth == 0 && strcmp(a.name, p.name) == 0) param_score = 1;
-        else if (a.ptr_depth == 0 && !a.is_slice && !find_struct(a.name)) param_score = 2;
-      } else {
-        if (find_struct(p.name)) {
-          if (a.ptr_depth == 0 && strcmp(a.name, p.name) == 0) param_score = 1;
-        } else {
-          if (a.ptr_depth == 0) param_score = 1;
-          else param_score = 2;
-        }
-      }
-
-      if (param_score == 999) {
-        compatible = false;
-        break;
-      }
-      total_score = total_score + param_score;
-    }
-
-    if (compatible && total_score < best_score) {
-      best_score = total_score;
-      best_candidate = fs;
-    }
-  }
-
-  return best_candidate;
+  return resolve_overload_by_types(base_name, &arg_types[0], &arg_is_lval[0], num_args, true, true);
 }
 
 unittest {
@@ -1342,12 +1250,6 @@ void get_dot_expr_type(Node* node, Type* out_type) {
 void get_binop_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
-  t.ptr_depth = 0;
-  t.array_dims = 0;
-  t.is_slice = false;
-  t.is_ref = false;
-  t.fn_type_id = 0;
-  t.qualifiers = 0;
   Type lt;
   get_expr_type(node.lhs, &lt);
   Type rt;
@@ -1481,11 +1383,6 @@ int get_lambda_fn_type_id(Node* lam) {
 void get_expr_type(Node* node, Type* out_type) {
   Type t;
   t.name = "int";
-  t.ptr_depth = 0;
-  t.array_dims = 0;
-  t.is_slice = false;
-  t.is_ref = false;
-  t.fn_type_id = 0;
   *out_type = t;
   if (!node || node.kind == NodeKind.NK_num) return;
   if (node.kind == NodeKind.NK_lambda) {
