@@ -1,10 +1,9 @@
 /**
  * Minimal `-betterC` `std.sumtype`-compatible library for d2qbe:
  *   - `SumType!(Types...)` tagged union with overloaded constructors, `opAssign`, and `opEquals`
- *   - `isType!T()` and `get!T()` type-safe queries
- *   - Unified Phobos-style `auto match!(handlers...)()` supporting any return type
- *     (`int`, `double`, `string`, `struct`, `void`), typed lambdas, untyped wildcard lambdas
- *     (`x => ...`), and capturing closures
+ *   - Unified Phobos-style `match!(handlers...)` (1-arg & 2-arg multiple dispatch, `auto` return
+ *     type inference for `int`, `double`, `string`, `struct`, `void`), supporting typed lambdas,
+ *     untyped wildcard lambdas (`x => ...`), template handlers, and paren-less UFCS (`s.match!(...)`)
  *
  * Compatible with both `d2qbe` and `ldc2 -betterC -Isource`.
  */
@@ -28,7 +27,7 @@ bool _sum_eq(A, B)(A a, B b) {
 
 template match(handlers...) {
   auto match(ST)(ST s) {
-    static foreach (i; 0 .. ST.length) {
+    static foreach (i; 0 .. ST._length) {
       if (s._tag == i) {
         static foreach (h; handlers) {
           static if (__traits(compiles, h(mixin("s._storage._v" ~ _d2std_itoa(i))))) {
@@ -41,9 +40,9 @@ template match(handlers...) {
   }
 
   auto match(ST1, ST2)(ST1 s1, ST2 s2) {
-    static foreach (i; 0 .. ST1.length) {
+    static foreach (i; 0 .. ST1._length) {
       if (s1._tag == i) {
-        static foreach (j; 0 .. ST2.length) {
+        static foreach (j; 0 .. ST2._length) {
           if (s2._tag == j) {
             static foreach (h; handlers) {
               static if (__traits(compiles, h(mixin("s1._storage._v" ~ _d2std_itoa(i)), mixin("s2._storage._v" ~ _d2std_itoa(j))))) {
@@ -59,7 +58,7 @@ template match(handlers...) {
 }
 
 struct SumType(Types...) {
-  enum int length = cast(int) Types.length;
+  enum int _length = cast(int) Types.length;
   SumStorage!Types _storage;
   int _tag;
 
@@ -73,29 +72,6 @@ struct SumType(Types...) {
       _tag = i;
       mixin("_storage._v" ~ _d2std_itoa(i) ~ " = v;");
     }
-  }
-
-  int tag() {
-    return _tag;
-  }
-
-  bool isType(T)() {
-    static foreach (i, U; Types) {
-      static if (is(T == U)) {
-        return _tag == i;
-      }
-    }
-    return false;
-  }
-
-  T get(T)() {
-    static foreach (i, U; Types) {
-      static if (is(T == U)) {
-        assert(_tag == i);
-        return mixin("_storage._v" ~ _d2std_itoa(i));
-      }
-    }
-    assert(false);
   }
 
   bool opEquals(SumType!Types rhs) {
@@ -131,14 +107,9 @@ unittest {
   SumType!(int, double, _SumTestPt) s_dbl = SumType!(int, double, _SumTestPt)(6.5);
   SumType!(int, double, _SumTestPt) s_pt = SumType!(int, double, _SumTestPt)(_SumTestPt(10, 32));
 
-  static assert(SumType!(int, double, _SumTestPt).length == 3);
-  assert(s_int.isType!int());
-  assert(!s_int.isType!double());
-  assert(s_int.get!int() == 21);
-  assert(s_dbl.isType!double());
-  assert(s_dbl.get!double() == 6.5);
-  assert(s_pt.isType!_SumTestPt());
-  assert(s_pt.get!_SumTestPt().x == 10 && s_pt.get!_SumTestPt().y == 32);
+  assert(s_int.match!((int i) => i == 21, _ => false));
+  assert(s_dbl.match!((double d) => d == 6.5, _ => false));
+  assert(s_pt.match!((_SumTestPt p) => p.x == 10 && p.y == 32, _ => false));
 
   assert(s_int == SumType!(int, double, _SumTestPt)(21));
   assert(s_int != SumType!(int, double, _SumTestPt)(99));
@@ -177,7 +148,7 @@ unittest {
 
   // opAssign switching active variant
   s_int = 7.5;
-  assert(s_int.isType!double() && s_int.get!double() == 7.5);
+  assert(s_int.match!((double d) => d == 7.5, _ => false));
   s_int = _SumTestPt(1, 2);
-  assert(s_int.isType!_SumTestPt() && s_int == SumType!(int, double, _SumTestPt)(_SumTestPt(1, 2)));
+  assert(s_int == SumType!(int, double, _SumTestPt)(_SumTestPt(1, 2)));
 }
