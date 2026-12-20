@@ -44,6 +44,40 @@ Tuple!T tuple(T...)(T args) {
   return Tuple!T(args);
 }
 
+version (unittest) {
+  struct _TupleTestPt {
+    int x;
+    int y;
+    this(int a, int b) { x = a; y = b; }
+    bool opEquals(_TupleTestPt rhs) { return x == rhs.x && y == rhs.y; }
+  }
+}
+
+unittest {
+  Tuple!(int, double) t1 = Tuple!(int, double)(10, 3.5);
+  assert(t1._0 == 10);
+  assert(t1._1 == 3.5);
+  static assert(Tuple!(int, double).length == 2);
+  assert(t1.length == 2);
+
+  auto t2 = tuple(10, 3.5);
+  assert(t1 == t2);
+  auto t3 = tuple(20, 3.5);
+  assert(t1 != t3);
+
+  const(char)[] ok_str = "ok";
+  auto t4 = tuple(42, _TupleTestPt(3, 4), ok_str);
+  assert(t4._0 == 42);
+  assert(t4._1.x == 3 && t4._1.y == 4);
+  assert(t4._2 == "ok");
+  assert(t4.length == 3);
+
+  // 10-element Tuple proving zero hardcoding (_0 .. _9 generated via mixin + CTFE itoa)
+  auto t10 = tuple(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+  assert(t10.length == 10);
+  assert(t10._0 == 1 && t10._8 == 9 && t10._9 == 10);
+}
+
 struct Nullable(T) {
   T _value;
   bool _isNull = true;
@@ -75,4 +109,19 @@ struct Nullable(T) {
     if (_isNull != rhs._isNull) return false;
     return _value == rhs._value;
   }
+}
+
+unittest {
+  Nullable!int n_empty;
+  assert(n_empty.isNull());
+  assert(n_empty.get(99) == 99);
+
+  Nullable!int n_val = Nullable!int(42);
+  assert(!n_val.isNull());
+  assert(n_val.get() == 42);
+  assert(n_val.get(99) == 42);
+  assert(n_val != n_empty);
+  n_val.nullify();
+  assert(n_val.isNull());
+  assert(n_val == n_empty);
 }

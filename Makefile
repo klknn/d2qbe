@@ -135,8 +135,13 @@ benchmark: d2qbe dqbe qbe/qbe
 	./test/bench_all.sh
 	./test/bench_self_host.sh
 
-unittest: unittest-frontend unittest-backend
+unittest: unittest-frontend unittest-backend unittest-d2std
 	dub test
+
+unittest-d2std:
+	$(DC) -g -w -Isource -unittest -main source/d2std/typecons.d source/d2std/sumtype.d -of=unittest_d2std
+	./unittest_d2std
+	rm -f unittest_d2std unittest_d2std.exe unittest_d2std.obj unittest_d2std.pdb
 
 unittest-frontend:
 	$(DC) -g -w -Isource -unittest -main source/d2qbe/tokenize.d source/d2qbe/config.d source/d2qbe/ast.d source/d2qbe/parse_traits.d source/d2qbe/parse_template.d source/d2qbe/parse_op.d source/d2qbe/parse.d source/d2qbe/ctfe_mem.d source/d2qbe/ctfe.d source/d2qbe/codegen_state.d source/d2qbe/codegen_type.d source/d2qbe/codegen.d source/d2qbe/c_declarations.d test/ext.d -of=unittest_frontend

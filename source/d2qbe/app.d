@@ -21,16 +21,29 @@ extern (C) void* get_stderr();
 extern (C)
 int main(int argc, char** argv) {
   int input_index = 1;
-  if (argc == 4 && (strcmp(argv[1], "-t") == 0 || strcmp(argv[1], "--target") == 0)) {
-    if (strcmp(argv[2], "wasm") == 0 || strcmp(argv[2], "wasm32") == 0 ||
-        strcmp(argv[2], "wasm4") == 0) {
-      target_layout = TargetLayout.Wasm32;
+  while (input_index < argc - 1) {
+    if (strcmp(argv[input_index], "-t") == 0 || strcmp(argv[input_index], "--target") == 0) {
+      if (input_index + 1 >= argc - 1) {
+        fprintf(get_stderr(), "missing target argument\n");
+        return 1;
+      }
+      const(char)* tgt = argv[input_index + 1];
+      if (strcmp(tgt, "wasm") == 0 || strcmp(tgt, "wasm32") == 0 || strcmp(tgt, "wasm4") == 0) {
+        target_layout = TargetLayout.Wasm32;
+      } else {
+        fprintf(get_stderr(), "unknown target: %s\n", tgt);
+        return 1;
+      }
+      input_index += 2;
+    } else if (strcmp(argv[input_index], "-unittest") == 0) {
+      enable_unittest = true;
+      input_index++;
     } else {
-      fprintf(get_stderr(), "unknown target: %s\n", argv[2]);
+      fprintf(get_stderr(), "unknown option: %s\n", argv[input_index]);
       return 1;
     }
-    input_index = 3;
-  } else if (argc != 2) {
+  }
+  if (input_index != argc - 1) {
     fprintf(get_stderr(), "wrong number of args\n");
     return 1;
   }
@@ -75,6 +88,13 @@ int main(int argc, char** argv) {
   }
   for (int i = 0; code[i]; i++) {
     gen(code[i]);
+  }
+  if (enable_unittest && find_function("main") == null) {
+    printf("export function w $main() {\n@start\n");
+    for (int i = 0; i < unittest_count; i++) {
+      printf("  call $__unittest_%d()\n", i);
+    }
+    printf("  ret 0\n}\n");
   }
   gen_strings();
 

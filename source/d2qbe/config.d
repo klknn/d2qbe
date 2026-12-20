@@ -36,3 +36,5 @@ enum TargetLayout {
 }
 
 TargetLayout target_layout = TargetLayout.Native64;
+bool enable_unittest = false;
+int unittest_count = 0;

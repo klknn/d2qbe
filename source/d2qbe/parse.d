@@ -552,6 +552,7 @@ unittest {
 }
 
 bool is_version_active(Token* ident) {
+  if (ident.len == 8 && strncmp(ident.str, "unittest", 8) == 0) return enable_unittest;
   version (Windows) {
     if (ident.len == 7 && strncmp(ident.str, "Windows", 7) == 0) return true;
   }
@@ -3674,7 +3675,21 @@ void parse_top_level() {
     }
   }
   if (consume("unittest")) {
-    stmt();
+    reset_parse_locals();
+    Node* body_node = stmt();
+    if (enable_unittest) {
+      char* uname = cast(char*) calloc(1, 32);
+      snprintf(uname, 32, "__unittest_%d", unittest_count++);
+      Node* fn = new_node(NodeKind.NK_defun);
+      fn.ident = make_synth_token(TokenKind.TK_identifier, uname);
+      fn.mangled_name = uname;
+      fn.return_type.name = "void";
+      fn.val = 0;
+      fn.then = body_node;
+      fn.is_extern_c = true;
+      register_function(uname, uname, true, false, false, 0, &fn.return_type, null);
+      add_to_code(fn);
+    }
     return;
   }
   if (is_token("struct")) {

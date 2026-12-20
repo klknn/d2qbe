@@ -125,7 +125,16 @@ assert_v2 0 "$(cat test/template_test.d)"
 assert_v2 0 "$(cat test/template_adv_test.d)"
 assert_v2 0 "$(cat test/std_traits_test.d)"
 assert_v2 0 "$(cat test/delegate_test.d)"
-assert_v2 0 "$(cat test/d2std_test.d)"
+# Run colocated d2std unittests directly via `d2qbe -unittest`
+$D2QBE -unittest source/d2std/sumtype.d > tmp.s
+$QBE $QBE_FLAGS < tmp.s > tmp_qbe.s
+cc -o tmp tmp_qbe.s ext.${OBJ_EXT}
+$RUN_CROSS ./tmp
+if [ "$?" != 0 ]; then
+  echo "d2qbe -unittest source/d2std/sumtype.d failed!"
+  exit 1
+fi
+echo "d2std colocated unittests passed under $D2QBE!"
 assert_v2 0 "$(cat test/opapply_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
 assert_v2 0 "$(cat test/range_foreach_test.d)"
@@ -189,7 +198,7 @@ assert_compile_fail "extern(C) int ext_fn(); enum X = ext_fn(); extern(C) int ma
 # Reference Compiler Verification (LDC)
 # ==============================================================================
 echo "Running LDC reference compiler verification on all test files..."
-for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/template_adv_test.d test/std_traits_test.d test/delegate_test.d test/d2std_test.d test/opapply_test.d test/ufcs_test.d test/range_foreach_test.d; do
+for test_file in test/arith_test.d test/control_test.d test/logical_test.d test/enum_test.d test/struct_test.d test/core_primitives_test.d test/union_test.d test/dowhile_test.d test/goto_test.d test/qualifiers_test.d test/fnptr_test.d test/static_local_test.d test/ref_test.d test/ctfe_test.d test/collatz_test.d test/prime_test.d test/queen_test.d test/switch_test.d test/multidim_test.d test/template_test.d test/template_adv_test.d test/std_traits_test.d test/delegate_test.d test/opapply_test.d test/ufcs_test.d test/range_foreach_test.d; do
   echo "Verifying $test_file with LDC..."
   ldc2 -Isource $LDC_FLAGS "$test_file" test/ext.d -of=tmp_ldc_test
   actual_ldc="$?"
