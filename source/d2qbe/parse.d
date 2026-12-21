@@ -1309,6 +1309,9 @@ Node* parse_ident_primary(Token* tok) {
   return node;
 }
 
+Node*[32] dollar_target_stack;
+int dollar_target_depth = 0;
+
 /// Parses chained postfix operators (`[i]`, `[a..b]`, `.member`, `.method()`, `()`, `++`, `--`).
 Node* parse_postfix(Node* node) {
   for (;;) {
@@ -1329,9 +1332,14 @@ Node* parse_postfix(Node* node) {
         }
         continue;
       }
+      if (dollar_target_depth < 32) {
+        dollar_target_stack[dollar_target_depth] = node;
+      }
+      dollar_target_depth++;
       Node* start_expr = expr();
       if (consume("..")) {
         Node* end_expr = expr();
+        dollar_target_depth--;
         expect("]");
         Node* sl_call = try_lower_struct_op("opSlice", null, node, start_expr, end_expr);
         if (sl_call) {
@@ -1344,6 +1352,7 @@ Node* parse_postfix(Node* node) {
           node = slice;
         }
       } else {
+        dollar_target_depth--;
         expect("]");
         Type idx_base_t;
         if (infer_expr_type(node, &idx_base_t) && idx_base_t.ptr_depth == 0 && idx_base_t.array_dims == 0 &&
@@ -1728,6 +1737,20 @@ Node* primary() {
     init_plain_type(&node.type, "bool");
   } else if (consume("null")) {
     node = new_node_num(0);
+  } else if (consume("$")) {
+    if (dollar_target_depth <= 0) {
+      error_at(token.str, "'$' is only valid inside indexing or slicing brackets");
+    }
+    Node* target = dollar_target_stack[dollar_target_depth - 1];
+    Node* op_d = try_lower_struct_op("opDollar", null, target);
+    if (op_d) {
+      node = op_d;
+    } else {
+      Node* len_dot = new_node(NodeKind.NK_dot);
+      len_dot.lhs = target;
+      len_dot.ident = make_synth_token(TokenKind.TK_identifier, "length");
+      node = len_dot;
+    }
   } else if (is_token("this")) {
     Token* this_tok = token;
     consume("this");
@@ -1808,6 +1831,24 @@ unittest {
   assert(str_node != null);
   assert(str_node.kind == NodeKind.NK_str_literal);
   assert(strncmp(str_node.ident.str, "hello", str_node.ident.len) == 0);
+}
+
+unittest {
+  init_types();
+  user_input = cast(char*) "arr[1 .. $];";
+  token = tokenize(user_input);
+  Node* sl_node = stmt();
+  assert(sl_node != null && sl_node.kind == NodeKind.NK_slice);
+  assert(sl_node.cond != null && sl_node.cond.kind == NodeKind.NK_dot);
+  assert(sl_node.cond.ident != null && strncmp(sl_node.cond.ident.str, "length", 6) == 0);
+
+  user_input = cast(char*) "arr[$ - 1];";
+  token = tokenize(user_input);
+  Node* idx_node = stmt();
+  assert(idx_node != null && idx_node.kind == NodeKind.NK_index);
+  assert(idx_node.rhs != null && idx_node.rhs.kind == NodeKind.NK_sub);
+  assert(idx_node.rhs.lhs != null && idx_node.rhs.lhs.kind == NodeKind.NK_dot);
+  assert(strncmp(idx_node.rhs.lhs.ident.str, "length", 6) == 0);
 }
 
 unittest {

@@ -28,7 +28,7 @@ long _conv_parse_long(ref const(char)[] s) {
     acc = acc * 10 + (s[i] - '0');
     i = i + 1;
   }
-  s = s[i .. s.length];
+  s = s[i .. $];
   return neg ? -acc : acc;
 }
 

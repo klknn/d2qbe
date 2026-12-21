@@ -77,6 +77,10 @@ struct Array(T) {
     _ptr[i] = val;
   }
 
+  size_t opDollar() {
+    return _len;
+  }
+
   T[] opSlice() {
     return _ptr[0 .. _len];
   }
@@ -116,9 +120,9 @@ unittest {
   assert(a[1] == 15);
 
   sort(a[]);
-  assert(a[0] == 15 && a[1] == 20 && a[2] == 30);
-  int[] sub = a[1 .. 3];
-  assert(sub.length == 2 && sub[0] == 20 && sub[1] == 30);
+  assert(a[0] == 15 && a[1] == 20 && a[$ - 1] == 30);
+  int[] sub = a[1 .. $];
+  assert(sub.length == 2 && sub[0] == 20 && sub[$ - 1] == 30);
 
   a.removeBack();
   assert(a.length() == 2 && a.back() == 20);
@@ -129,12 +133,12 @@ unittest {
 // Array growth across reallocations
 unittest {
   Array!int big;
-  for (int i = 0; i < 40; i = i + 1) {
+  foreach (i; 0 .. 40) {
     big ~= i * 2;
   }
   assert(big.length() == 40);
   assert(big[0] == 0);
-  assert(big[39] == 78);
+  assert(big[$ - 1] == 78);
   assert(canFind(big[], 50));
   assert(!canFind(big[], 51));
 }
@@ -142,8 +146,8 @@ unittest {
 size_t _hm_hash(K)(K key) {
   static if (is(K == string) || is(K == const(char)[]) || is(K == char[])) {
     size_t h = 2166136261;
-    for (size_t i = 0; i < key.length; i = i + 1) {
-      h = (h ^ cast(size_t) key[i]) * 16777619;
+    foreach (c; key) {
+      h = (h ^ cast(size_t) c) * 16777619;
     }
     return h;
   } else {
@@ -179,7 +183,7 @@ struct HashMap(K, V) {
     _len = 0;
     _used = 0;
 
-    for (size_t i = 0; i < oldCap; i = i + 1) {
+    foreach (i; 0 .. oldCap) {
       if (oldEntries[i].state == 1) {
         this.insert(oldEntries[i].key, oldEntries[i].val);
       }
@@ -261,7 +265,7 @@ struct HashMap(K, V) {
   }
 
   void clear() {
-    for (size_t i = 0; i < _cap; i = i + 1) {
+    foreach (i; 0 .. _cap) {
       _entries[i].state = 0;
     }
     _len = 0;
@@ -297,7 +301,7 @@ unittest {
   assert(!m.remove(10));
   assert(!m.contains(10) && m.length() == 1);
 
-  for (int i = 0; i < 32; i = i + 1) {
+  foreach (i; 0 .. 32) {
     m[i] = i * 3;
   }
   assert(m.length() == 32);

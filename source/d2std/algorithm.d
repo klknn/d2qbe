@@ -54,8 +54,8 @@ unittest {
 
 bool equal(T)(const(T)[] a, const(T)[] b) {
   if (a.length != b.length) return false;
-  for (size_t i = 0; i < a.length; i = i + 1) {
-    if (a[i] != b[i]) return false;
+  foreach (i, v; a) {
+    if (v != b[i]) return false;
   }
   return true;
 }
@@ -77,8 +77,8 @@ unittest {
 
 bool startsWith(T)(const(T)[] haystack, const(T)[] needle) {
   if (needle.length > haystack.length) return false;
-  for (size_t i = 0; i < needle.length; i = i + 1) {
-    if (haystack[i] != needle[i]) return false;
+  foreach (i, v; needle) {
+    if (haystack[i] != v) return false;
   }
   return true;
 }
@@ -86,8 +86,8 @@ bool startsWith(T)(const(T)[] haystack, const(T)[] needle) {
 bool endsWith(T)(const(T)[] haystack, const(T)[] needle) {
   if (needle.length > haystack.length) return false;
   size_t off = haystack.length - needle.length;
-  for (size_t i = 0; i < needle.length; i = i + 1) {
-    if (haystack[off + i] != needle[i]) return false;
+  foreach (i, v; needle) {
+    if (haystack[off + i] != v) return false;
   }
   return true;
 }
@@ -111,8 +111,8 @@ unittest {
 }
 
 long countUntil(T)(const(T)[] haystack, T needle) {
-  for (size_t i = 0; i < haystack.length; i = i + 1) {
-    if (haystack[i] == needle) return cast(long) i;
+  foreach (i, v; haystack) {
+    if (v == needle) return cast(long) i;
   }
   return -1;
 }
@@ -122,10 +122,10 @@ bool canFind(T)(const(T)[] haystack, T needle) {
 }
 
 T[] find(T)(T[] haystack, T needle) {
-  for (size_t i = 0; i < haystack.length; i = i + 1) {
-    if (haystack[i] == needle) return haystack[i .. haystack.length];
+  foreach (i, v; haystack) {
+    if (v == needle) return haystack[i .. $];
   }
-  return haystack[haystack.length .. haystack.length];
+  return haystack[$ .. $];
 }
 
 // Phobos std.algorithm.searching: countUntil, canFind, find
@@ -146,8 +146,8 @@ unittest {
 
 template any(alias pred) {
   bool any(T)(const(T)[] r) {
-    for (size_t i = 0; i < r.length; i = i + 1) {
-      if (pred(r[i])) return true;
+    foreach (v; r) {
+      if (pred(v)) return true;
     }
     return false;
   }
@@ -155,8 +155,8 @@ template any(alias pred) {
 
 template all(alias pred) {
   bool all(T)(const(T)[] r) {
-    for (size_t i = 0; i < r.length; i = i + 1) {
-      if (!pred(r[i])) return false;
+    foreach (v; r) {
+      if (!pred(v)) return false;
     }
     return true;
   }
@@ -165,8 +165,8 @@ template all(alias pred) {
 template count(alias pred) {
   size_t count(T)(const(T)[] r) {
     size_t n = 0;
-    for (size_t i = 0; i < r.length; i = i + 1) {
-      if (pred(r[i])) n = n + 1;
+    foreach (v; r) {
+      if (pred(v)) n = n + 1;
     }
     return n;
   }
@@ -213,7 +213,7 @@ unittest {
 }
 
 void sort(T)(T[] r) {
-  for (size_t i = 1; i < r.length; i = i + 1) {
+  foreach (i; 1 .. r.length) {
     T key = r[i];
     size_t j = i;
     while (j > 0 && r[j - 1] > key) {
