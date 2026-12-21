@@ -3773,6 +3773,7 @@ void parse_struct_or_union(bool is_union) {
   }
   
   st.size = ((st.size + st.alignment - 1) / st.alignment) * st.alignment;
+  if (st.size == 0) st.size = 1;
 }
 
 void parse_struct() {
@@ -3806,6 +3807,12 @@ unittest {
   
   assert(st.size == 12);
   assert(st.alignment == 4);
+
+  user_input = cast(char*) "struct EmptySt {}";
+  token = tokenize(user_input);
+  parse_struct();
+  StructType* est = find_struct("EmptySt");
+  assert(est != null && est.size == 1 && est.alignment == 1);
 
   // Test Stage 4: Member access parsing
   user_input = cast(char*) "s.b;";

@@ -156,7 +156,9 @@ size_t _hm_hash(K)(K key) {
 
 struct _HMEntry(K, V) {
   K key;
-  V val;
+  static if (!is(V == void)) {
+    V val;
+  }
   ubyte state; // 0 = empty, 1 = occupied, 2 = tombstone
 }
 
@@ -181,67 +183,114 @@ struct HashMap(K, V) {
 
     foreach (i; 0 .. oldCap) {
       if (oldEntries[i].state == 1) {
-        this.insert(oldEntries[i].key, oldEntries[i].val);
+        static if (is(V == void)) {
+          this.insert(oldEntries[i].key);
+        } else {
+          this.insert(oldEntries[i].key, oldEntries[i].val);
+        }
       }
     }
     if (oldEntries != null) free(oldEntries);
   }
 
-  void insert(K key, V val) {
-    if (_cap == 0) {
-      this._rehash(16);
-    } else if ((_used + 1) * 10 >= _cap * 7) {
-      this._rehash(_cap * 2);
-    }
-    size_t mask = _cap - 1;
-    size_t idx = _hm_hash(key) & mask;
-    size_t firstTomb = _cap;
-    for (;;) {
-      ubyte st = _entries[idx].state;
-      if (st == 0) {
-        size_t dst = firstTomb < _cap ? firstTomb : idx;
-        _entries[dst].key = key;
-        _entries[dst].val = val;
-        if (_entries[dst].state == 0) _used = _used + 1;
-        _entries[dst].state = 1;
-        _len = _len + 1;
-        return;
+  static if (is(V == void)) {
+    void insert(K key) {
+      if (_cap == 0) {
+        this._rehash(16);
+      } else if ((_used + 1) * 10 >= _cap * 7) {
+        this._rehash(_cap * 2);
       }
-      if (st == 1 && _entries[idx].key == key) {
-        _entries[idx].val = val;
-        return;
+      size_t mask = _cap - 1;
+      size_t idx = _hm_hash(key) & mask;
+      size_t firstTomb = _cap;
+      for (;;) {
+        ubyte st = _entries[idx].state;
+        if (st == 0) {
+          size_t dst = firstTomb < _cap ? firstTomb : idx;
+          _entries[dst].key = key;
+          if (_entries[dst].state == 0) _used = _used + 1;
+          _entries[dst].state = 1;
+          _len = _len + 1;
+          return;
+        }
+        if (st == 1 && _entries[idx].key == key) {
+          return;
+        }
+        if (st == 2 && firstTomb == _cap) {
+          firstTomb = idx;
+        }
+        idx = (idx + 1) & mask;
       }
-      if (st == 2 && firstTomb == _cap) {
-        firstTomb = idx;
+    }
+
+    bool contains(K key) const {
+      if (_cap == 0) return false;
+      size_t mask = _cap - 1;
+      size_t idx = _hm_hash(key) & mask;
+      for (;;) {
+        ubyte st = _entries[idx].state;
+        if (st == 0) return false;
+        if (st == 1 && _entries[idx].key == key) return true;
+        idx = (idx + 1) & mask;
       }
-      idx = (idx + 1) & mask;
     }
-  }
-
-  void opIndexAssign(V val, K key) {
-    this.insert(key, val);
-  }
-
-  inout(V)* ptr(K key) inout {
-    if (_cap == 0) return null;
-    size_t mask = _cap - 1;
-    size_t idx = _hm_hash(key) & mask;
-    for (;;) {
-      ubyte st = _entries[idx].state;
-      if (st == 0) return null;
-      if (st == 1 && _entries[idx].key == key) return &_entries[idx].val;
-      idx = (idx + 1) & mask;
+  } else {
+    void insert(K key, V val) {
+      if (_cap == 0) {
+        this._rehash(16);
+      } else if ((_used + 1) * 10 >= _cap * 7) {
+        this._rehash(_cap * 2);
+      }
+      size_t mask = _cap - 1;
+      size_t idx = _hm_hash(key) & mask;
+      size_t firstTomb = _cap;
+      for (;;) {
+        ubyte st = _entries[idx].state;
+        if (st == 0) {
+          size_t dst = firstTomb < _cap ? firstTomb : idx;
+          _entries[dst].key = key;
+          _entries[dst].val = val;
+          if (_entries[dst].state == 0) _used = _used + 1;
+          _entries[dst].state = 1;
+          _len = _len + 1;
+          return;
+        }
+        if (st == 1 && _entries[idx].key == key) {
+          _entries[idx].val = val;
+          return;
+        }
+        if (st == 2 && firstTomb == _cap) {
+          firstTomb = idx;
+        }
+        idx = (idx + 1) & mask;
+      }
     }
-  }
 
-  bool contains(K key) const {
-    return this.ptr(key) != null;
-  }
+    void opIndexAssign(V val, K key) {
+      this.insert(key, val);
+    }
 
-  V get(K key, V defaultVal) const {
-    const(V)* p = this.ptr(key);
-    if (p != null) return *p;
-    return defaultVal;
+    inout(V)* ptr(K key) inout {
+      if (_cap == 0) return null;
+      size_t mask = _cap - 1;
+      size_t idx = _hm_hash(key) & mask;
+      for (;;) {
+        ubyte st = _entries[idx].state;
+        if (st == 0) return null;
+        if (st == 1 && _entries[idx].key == key) return &_entries[idx].val;
+        idx = (idx + 1) & mask;
+      }
+    }
+
+    bool contains(K key) const {
+      return this.ptr(key) != null;
+    }
+
+    V get(K key, V defaultVal) const {
+      const(V)* p = this.ptr(key);
+      if (p != null) return *p;
+      return defaultVal;
+    }
   }
 
   bool remove(K key) {
@@ -325,13 +374,13 @@ unittest {
 }
 
 struct HashSet(T) {
-  HashMap!(T, ubyte) _map;
+  HashMap!(T, void) _map;
 
   size_t length() const { return _map.length(); }
   bool empty() const { return _map.empty(); }
 
   void insert(T val) {
-    _map.insert(val, 1);
+    _map.insert(val);
   }
 
   void opOpAssign(string op)(T val) {
@@ -365,6 +414,7 @@ struct HashSet(T) {
 
 // HashSet with integer and string elements: insert, ~=, contains, remove, clear
 unittest {
+  static assert(_HMEntry!(ubyte, void).sizeof == 2);
   HashSet!int s;
   assert(s.empty());
   s.insert(10);
