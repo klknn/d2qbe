@@ -212,7 +212,7 @@ unittest {
   assert(equal(even[], expectedEven[]));
 }
 
-void sort(T)(T[] r) {
+void _insertionSort(T)(T[] r) {
   foreach (i; 1 .. r.length) {
     T key = r[i];
     size_t j = i;
@@ -224,7 +224,89 @@ void sort(T)(T[] r) {
   }
 }
 
-// Phobos std.algorithm.sorting: sort
+void _siftDown(T)(T[] r, size_t root, size_t end) {
+  for (;;) {
+    size_t child = root * 2 + 1;
+    if (child >= end) return;
+    if (child + 1 < end && r[child] < r[child + 1]) {
+      child = child + 1;
+    }
+    if (!(r[root] < r[child])) return;
+    swap(r[root], r[child]);
+    root = child;
+  }
+}
+
+void _heapSort(T)(T[] r) {
+  if (r.length < 2) return;
+  size_t i = r.length / 2;
+  while (i > 0) {
+    i = i - 1;
+    _siftDown(r, i, r.length);
+  }
+  size_t end = r.length;
+  while (end > 1) {
+    end = end - 1;
+    swap(r[0], r[end]);
+    _siftDown(r, 0, end);
+  }
+}
+
+void _introSort(T)(T[] r, size_t maxDepth) {
+  while (r.length > 16) {
+    if (maxDepth == 0) {
+      _heapSort(r);
+      return;
+    }
+    maxDepth = maxDepth - 1;
+
+    // Median-of-three pivot selection placed at r[$ - 1]
+    size_t mid = r.length / 2;
+    size_t last = r.length - 1;
+    if (r[mid] < r[0]) swap(r[0], r[mid]);
+    if (r[last] < r[0]) swap(r[0], r[last]);
+    if (r[mid] < r[last]) swap(r[mid], r[last]);
+    T pivot = r[last];
+
+    size_t i = 0;
+    size_t j = last;
+    for (;;) {
+      while (i < last && r[i] < pivot) i = i + 1;
+      while (j > 0 && pivot < r[j - 1]) j = j - 1;
+      if (i >= j) break;
+      j = j - 1;
+      swap(r[i], r[j]);
+      i = i + 1;
+    }
+    swap(r[i], r[last]);
+
+    // Recurse on smaller partition, loop on larger for O(log n) stack depth
+    size_t leftLen = i;
+    size_t rightStart = i + 1;
+    size_t rightLen = r.length - rightStart;
+    if (leftLen < rightLen) {
+      _introSort(r[0 .. leftLen], maxDepth);
+      r = r[rightStart .. $];
+    } else {
+      _introSort(r[rightStart .. $], maxDepth);
+      r = r[0 .. leftLen];
+    }
+  }
+  _insertionSort(r);
+}
+
+void sort(T)(T[] r) {
+  if (r.length < 2) return;
+  size_t maxDepth = 0;
+  size_t n = r.length;
+  while (n > 1) {
+    n = n >> 1;
+    maxDepth = maxDepth + 2;
+  }
+  _introSort(r, maxDepth);
+}
+
+// Phobos std.algorithm.sorting: sort (introsort: median-of-3 quicksort + heapsort + insertion cutoff)
 unittest {
   int[6] arr;
   arr[0] = 5; arr[1] = 2; arr[2] = 8; arr[3] = 1; arr[4] = 9; arr[5] = 3;
@@ -237,4 +319,33 @@ unittest {
   ds[0] = 3.5; ds[1] = -1.0; ds[2] = 2.0; ds[3] = 0.5;
   sort(ds[]);
   assert(ds[0] == -1.0 && ds[1] == 0.5 && ds[2] == 2.0 && ds[3] == 3.5);
+
+  // Larger array (> 16 cutoff) with reverse-sorted + pseudo-random data
+  int[64] big;
+  foreach (i; 0 .. 64) {
+    big[i] = cast(int)((i * 37 + 13) % 64);
+  }
+  sort(big[]);
+  foreach (i; 0 .. 64) {
+    assert(big[i] == cast(int) i);
+  }
+
+  int[32] rev;
+  foreach (i; 0 .. 32) {
+    rev[i] = cast(int)(31 - i);
+  }
+  sort(rev[]);
+  foreach (i; 0 .. 32) {
+    assert(rev[i] == cast(int) i);
+  }
+
+  // Direct heapsort fallback verification
+  int[20] hs;
+  foreach (i; 0 .. 20) {
+    hs[i] = cast(int)(19 - i);
+  }
+  _heapSort(hs[]);
+  foreach (i; 0 .. 20) {
+    assert(hs[i] == cast(int) i);
+  }
 }
