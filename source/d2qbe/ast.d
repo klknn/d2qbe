@@ -87,6 +87,7 @@ struct Type {
   bool is_ref = false;
   int fn_type_id = 0;
   int qualifiers = 0;
+  int elem_qualifiers = 0;
 }
 
 struct FnType {
@@ -518,6 +519,7 @@ struct FunctionSymbol {
   bool is_nothrow;
   bool is_pure;
   bool is_nogc;
+  bool is_const;
   int num_params;
   int min_params;
   Type return_type;

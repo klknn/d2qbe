@@ -22,9 +22,9 @@ struct Array(T) {
   size_t _len;
   size_t _cap;
 
-  size_t length() { return _len; }
-  bool empty() { return _len == 0; }
-  size_t capacity() { return _cap; }
+  size_t length() const { return _len; }
+  bool empty() const { return _len == 0; }
+  size_t capacity() const { return _cap; }
 
   void reserve(size_t newCap) {
     if (newCap <= _cap) return;
@@ -77,7 +77,7 @@ struct Array(T) {
     _ptr[i] = val;
   }
 
-  size_t opDollar() {
+  size_t opDollar() const {
     return _len;
   }
 
@@ -170,8 +170,8 @@ struct HashMap(K, V) {
   size_t _len;
   size_t _used;
 
-  size_t length() { return _len; }
-  bool empty() { return _len == 0; }
+  size_t length() const { return _len; }
+  bool empty() const { return _len == 0; }
 
   void _rehash(size_t newCap) {
     _HMEntry!(K, V)* oldEntries = _entries;
@@ -226,25 +226,31 @@ struct HashMap(K, V) {
     this.insert(key, val);
   }
 
-  V* ptr(K key) {
-    if (_cap == 0) return null;
+  long _findSlot(K key) const {
+    if (_cap == 0) return -1;
     size_t mask = _cap - 1;
     size_t idx = _hm_hash(key) & mask;
     for (;;) {
       ubyte st = _entries[idx].state;
-      if (st == 0) return null;
-      if (st == 1 && _entries[idx].key == key) return &_entries[idx].val;
+      if (st == 0) return -1;
+      if (st == 1 && _entries[idx].key == key) return cast(long) idx;
       idx = (idx + 1) & mask;
     }
   }
 
-  bool contains(K key) {
-    return this.ptr(key) != null;
+  V* ptr(K key) {
+    long slot = this._findSlot(key);
+    if (slot < 0) return null;
+    return &_entries[cast(size_t) slot].val;
   }
 
-  V get(K key, V defaultVal) {
-    V* p = this.ptr(key);
-    if (p != null) return *p;
+  bool contains(K key) const {
+    return this._findSlot(key) >= 0;
+  }
+
+  V get(K key, V defaultVal) const {
+    long slot = this._findSlot(key);
+    if (slot >= 0) return _entries[cast(size_t) slot].val;
     return defaultVal;
   }
 

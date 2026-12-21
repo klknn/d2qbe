@@ -254,6 +254,7 @@ void parse_type(Type* out_type) {
           t.is_slice = true;
           t.fn_type_id = 0;
           t.qualifiers = outer_quals;
+          t.elem_qualifiers = QUAL_IMMUTABLE | outer_quals;
         } else {
           t.name = name;
           t.ptr_depth = 0;
@@ -267,7 +268,10 @@ void parse_type(Type* out_type) {
   
   while (consume("*")) {
     t.ptr_depth++;
-    if (is_const_paren) t.qualifiers = 0;
+    if (is_const_paren) {
+      t.elem_qualifiers |= t.qualifiers;
+      t.qualifiers = 0;
+    }
   }
   if (is_token("function") || is_token("delegate")) {
     bool is_dg = consume("delegate");
@@ -310,7 +314,10 @@ void parse_type(Type* out_type) {
     }
   }
   while (consume("[")) {
-    if (is_const_paren) t.qualifiers = 0;
+    if (is_const_paren) {
+      t.elem_qualifiers |= t.qualifiers;
+      t.qualifiers = 0;
+    }
     if (consume("]")) {
       t.is_slice = true;
     } else {
@@ -1309,6 +1316,42 @@ Node* parse_ident_primary(Token* tok) {
   return node;
 }
 
+/// Checks that `lhs` is not `const` or `immutable` before mutating it (`=`, `+=`, `++`, `--`).
+void check_mutable_lvalue(Node* lhs) {
+  Type lt;
+  if (infer_expr_type(lhs, &lt) && (lt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE)) != 0) {
+    if (in_compiles_check) { compiles_check_failed = true; return; }
+    error_at(token ? token.str : user_input, "cannot modify const or immutable expression");
+  }
+}
+
+/// Checks that calling `struct_name.mem_tok` on a `const`/`immutable` receiver only targets a `const` method.
+void check_const_receiver_method(Node* recv, const(char)* struct_name, const(Token)* mem_tok) {
+  if (!recv || !struct_name || !mem_tok) return;
+  Type rt;
+  if (!infer_expr_type(recv, &rt)) return;
+  bool recv_const = ((rt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE)) != 0) ||
+                    (rt.ptr_depth > 0 && (rt.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE)) != 0);
+  if (!recv_const) return;
+  char[256] mkey;
+  snprintf(&mkey[0], 256, "_D_struct_%s_%.*s", struct_name, mem_tok.len, mem_tok.str);
+  bool found_any = false;
+  bool found_const = false;
+  for (int fi = 0; fi < registered_functions_count; fi++) {
+    if (strcmp(registered_functions[fi].unmangled_name, &mkey[0]) == 0) {
+      found_any = true;
+      if (registered_functions[fi].is_const) {
+        found_const = true;
+        break;
+      }
+    }
+  }
+  if (found_any && !found_const) {
+    if (in_compiles_check) { compiles_check_failed = true; return; }
+    error("cannot call mutable method on const or immutable object");
+  }
+}
+
 Node*[32] dollar_target_stack;
 int dollar_target_depth = 0;
 
@@ -1522,6 +1565,7 @@ Node* parse_postfix(Node* node) {
               resolved_member = true;
             }
           }
+          check_const_receiver_method(node, recv_t.name, dot_node.ident);
         }
         if (!resolved_member && method_had_bang) {
           char* ukey = dup_tok_str(mem_tok);
@@ -1573,10 +1617,12 @@ Node* parse_postfix(Node* node) {
       if (op_call) node = op_call;
       else node = call;
     } else if (consume("++")) {
+      check_mutable_lvalue(node);
       Node* inc = new_node(NodeKind.NK_post_inc);
       inc.lhs = node;
       node = inc;
     } else if (consume("--")) {
+      check_mutable_lvalue(node);
       Node* dec = new_node(NodeKind.NK_post_dec);
       dec.lhs = node;
       node = dec;
@@ -1920,11 +1966,13 @@ Node* unary() {
   if (consume("++")) {
     Node* node = new_node(NodeKind.NK_pre_inc);
     node.lhs = unary();
+    check_mutable_lvalue(node.lhs);
     return node;
   }
   if (consume("--")) {
     Node* node = new_node(NodeKind.NK_pre_dec);
     node.lhs = unary();
+    check_mutable_lvalue(node.lhs);
     return node;
   }
   if (consume("*")) {
@@ -2274,6 +2322,7 @@ Node* parse_assign() {
     if (is_compound_assign(&op_buf[0], &op_kind)) {
       token = token.next;
       Node* rhs = parse_assign();
+      check_mutable_lvalue(lhs);
       char[16] base_op;
       memcpy(&base_op[0], &op_buf[0], len - 1);
       base_op[len - 1] = 0;
@@ -2290,6 +2339,7 @@ Node* parse_assign() {
   
   if (consume("=")) {
     Node* rhs = parse_assign();
+    check_mutable_lvalue(lhs);
     if (lhs.kind == NodeKind.NK_index) {
       Node* ia_call = try_lower_struct_op("opIndexAssign", null, lhs.lhs, rhs, lhs.rhs);
       if (ia_call) return ia_call;
@@ -2375,14 +2425,26 @@ bool is_decl_statement() {
   }
   Token* tok = token;
   bool has_type_name = false;
+  bool had_qual = false;
   while (tok && (is_type_qualifier(tok.str, tok.len) ||
                  (tok.len == 6 && strncmp(tok.str, "extern", 6) == 0))) {
+    if (is_type_qualifier(tok.str, tok.len)) had_qual = true;
     if (tok.next && tok.next.len == 1 && tok.next.str[0] == '(') {
       Token* type_tok = tok.next.next;
       if (type_tok && is_type_name(type_tok.str, type_tok.len)) has_type_name = true;
       tok = skip_balanced_tokens(tok.next, '(', ')');
     } else {
       tok = tok.next;
+    }
+  }
+  if (had_qual && !has_type_name && tok) {
+    if (tok.len == 4 && strncmp(tok.str, "auto", 4) == 0 && tok.next &&
+        tok.next.kind == TokenKind.TK_identifier && tok.next.next &&
+        tok.next.next.len == 1 && tok.next.next.str[0] == '=') {
+      return true;
+    }
+    if (tok.kind == TokenKind.TK_identifier && tok.next && tok.next.len == 1 && tok.next.str[0] == '=') {
+      return true;
     }
   }
   if (!has_type_name) {
@@ -2430,6 +2492,8 @@ unittest {
   init_types();
   user_input = cast(char*) "int x = 1;"; token = tokenize(user_input); assert(is_decl_statement());
   user_input = cast(char*) "auto y = 2;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "const z = 3;"; token = tokenize(user_input); assert(is_decl_statement());
+  user_input = cast(char*) "const auto w = 4;"; token = tokenize(user_input); assert(is_decl_statement());
   user_input = cast(char*) "const(int)*[4] arr;"; token = tokenize(user_input); assert(is_decl_statement());
   user_input = cast(char*) "int function(int) fp;"; token = tokenize(user_input); assert(is_decl_statement());
   user_input = cast(char*) "x = 1;"; token = tokenize(user_input); assert(!is_decl_statement());
@@ -2928,14 +2992,26 @@ Node* parse_scope_stmt() {
 
 Node* parse_var_decl_stmt(bool is_static_local) {
   Type t;
-  if (consume("auto")) {
+  int leading_quals = 0;
+  Token* saved_q = token;
+  while (token && is_type_qualifier(token.str, token.len) &&
+         !(token.next && token.next.len == 1 && token.next.str[0] == '(')) {
+    leading_quals |= consume_qualifier_bit();
+  }
+  bool is_inferred_decl = consume("auto") ||
+    (leading_quals != 0 && token && token.kind == TokenKind.TK_identifier &&
+     token.next && token.next.len == 1 && token.next.str[0] == '=');
+  if (is_inferred_decl) {
     t.name = "auto";
     t.ptr_depth = 0;
     t.array_dims = 0;
     t.is_slice = false;
     t.is_ref = false;
     t.fn_type_id = 0;
+    t.qualifiers = leading_quals;
+    t.elem_qualifiers = leading_quals;
   } else {
+    token = saved_q;
     parse_type(&t);
   }
   Token* ident = consume_ident();
@@ -2955,6 +3031,10 @@ Node* parse_var_decl_stmt(bool is_static_local) {
   if (strcmp(node.type.name, "auto") == 0 && node.lhs != null) {
     Type inf_t;
     if (infer_expr_type(node.lhs, &inf_t)) {
+      inf_t.qualifiers |= node.type.qualifiers;
+      if (inf_t.ptr_depth > 0 || inf_t.is_slice || inf_t.array_dims > 0) {
+        inf_t.elem_qualifiers |= node.type.qualifiers;
+      }
       register_parse_local(vname, &inf_t);
     } else {
       register_parse_local(vname, &node.type);
@@ -4031,12 +4111,14 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   bool fn_nothrow = pending_fn_nothrow;
   bool fn_pure = pending_fn_pure;
   bool fn_nogc = pending_fn_nogc;
+  bool fn_const = false;
   pending_fn_nothrow = false;
   pending_fn_pure = false;
   pending_fn_nogc = false;
   while (true) {
     if (consume("nothrow")) { fn_nothrow = true; }
     else if (consume("pure")) { fn_pure = true; }
+    else if (consume("const") || consume("immutable")) { fn_const = true; }
     else if (is_token("@") && token.next && token.next.len == 4 && strncmp(token.next.str, "nogc", 4) == 0) {
       expect("@");
       consume_ident();
@@ -4046,11 +4128,18 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
       break;
     }
   }
+  if (fn_const && struct_name != null && i > 0) {
+    node.params_types[0].elem_qualifiers |= QUAL_CONST;
+  }
   FunctionSymbol* fs_reg = find_fn_symbol_by_name(mangled);
   if (fs_reg) {
     fs_reg.is_nothrow = fn_nothrow;
     fs_reg.is_pure = fn_pure;
     fs_reg.is_nogc = fn_nogc;
+    fs_reg.is_const = fn_const;
+    if (fn_const && struct_name != null && i > 0) {
+      fs_reg.params_types[0].elem_qualifiers |= QUAL_CONST;
+    }
     int min_p = i;
     for (int dp = 0; dp < i; dp++) {
       fs_reg.default_args[dp] = param_defaults[dp];

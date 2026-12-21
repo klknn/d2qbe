@@ -178,6 +178,7 @@ void init_plain_type(Type* t, const(char)* name) {
   t.is_ref = false;
   t.fn_type_id = 0;
   t.qualifiers = 0;
+  t.elem_qualifiers = 0;
   for (int i = 0; i < 5; i++) t.array_sizes[i] = 0;
 }
 
@@ -231,15 +232,29 @@ bool infer_dot_type(Node* e, Type* out_t) {
   }
   if (tok_eq(e.ident, "ptr") && (base.is_slice || base.array_dims > 0)) {
     *out_t = base;
+    int pq = (base.qualifiers | base.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE);
     out_t.is_slice = false;
     out_t.array_dims = 0;
     out_t.ptr_depth = out_t.ptr_depth + 1;
+    out_t.qualifiers = 0;
+    out_t.elem_qualifiers = pq;
     return true;
   }
   StructType* st = find_struct(base.name);
   if (!st) return false;
   Member* m = find_member(st, e.ident);
-  if (m) { *out_t = m.type; return true; }
+  if (m) {
+    *out_t = m.type;
+    int base_q = base.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    if (base.ptr_depth > 0) base_q |= base.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    if (base_q != 0) {
+      out_t.qualifiers |= base_q;
+      if (out_t.ptr_depth > 0 || out_t.is_slice || out_t.array_dims > 0) {
+        out_t.elem_qualifiers |= base_q;
+      }
+    }
+    return true;
+  }
   if (!find_method_return_type(base.name, e.ident, out_t)) return false;
   if (e.lhs.kind == NodeKind.NK_num && e.lhs.type.name != null) {
     init_plain_type(out_t, "__fnptr");
@@ -344,22 +359,34 @@ bool infer_expr_type(Node* e, Type* out_t) {
   if (e.kind == NodeKind.NK_addr) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
     out_t.ptr_depth = out_t.ptr_depth + 1;
+    out_t.elem_qualifiers = out_t.qualifiers | out_t.elem_qualifiers;
     out_t.qualifiers = 0;
     return true;
   }
   if (e.kind == NodeKind.NK_deref || e.kind == NodeKind.NK_index) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
-    if (out_t.ptr_depth > 0) out_t.ptr_depth = out_t.ptr_depth - 1;
-    else if (out_t.is_slice) out_t.is_slice = false;
-    else if (out_t.array_dims > 0) {
+    int head_q = out_t.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    int tail_q = out_t.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    if (out_t.array_dims > 0) {
       out_t.array_dims = out_t.array_dims - 1;
       for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
+    } else if (out_t.is_slice) {
+      out_t.is_slice = false;
+    } else if (out_t.ptr_depth > 0) {
+      out_t.ptr_depth = out_t.ptr_depth - 1;
     }
-    out_t.qualifiers = 0;
+    if (out_t.ptr_depth == 0 && !out_t.is_slice && out_t.array_dims == 0) {
+      out_t.qualifiers = head_q | tail_q;
+      out_t.elem_qualifiers = 0;
+    } else {
+      out_t.qualifiers = head_q;
+      out_t.elem_qualifiers = head_q | tail_q;
+    }
     return true;
   }
   if (e.kind == NodeKind.NK_slice) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
+    int prop_q = (out_t.qualifiers | out_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE);
     if (out_t.array_dims > 0) {
       out_t.array_dims = out_t.array_dims - 1;
       for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
@@ -367,6 +394,8 @@ bool infer_expr_type(Node* e, Type* out_t) {
       out_t.ptr_depth = out_t.ptr_depth - 1;
     }
     out_t.is_slice = true;
+    out_t.qualifiers = 0;
+    out_t.elem_qualifiers = prop_q;
     return true;
   }
   if (e.kind == NodeKind.NK_dot) return infer_dot_type(e, out_t);
@@ -433,13 +462,20 @@ bool eval_compiles_block_stmt() {
   return consume(";");
 }
 
+bool in_compiles_check = false;
+bool compiles_check_failed = false;
+
 /// Evaluates a speculative `__traits(compiles, ...)` query without aborting on errors.
 int eval_traits_compiles() {
   int saved_locals = parse_locals_count;
+  bool prev_in = in_compiles_check;
+  bool prev_failed = compiles_check_failed;
+  in_compiles_check = true;
+  compiles_check_failed = false;
   int ok = 1;
   if (consume("{")) {
     while (token && !at_eof() && !consume("}")) {
-      if (!eval_compiles_block_stmt()) { ok = 0; break; }
+      if (!eval_compiles_block_stmt() || compiles_check_failed) { ok = 0; break; }
     }
     skip_to_matching_rparen();
   } else if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
@@ -457,6 +493,9 @@ int eval_traits_compiles() {
     if (!infer_expr_type(expr(), &et)) ok = 0;
     skip_to_matching_rparen();
   }
+  if (compiles_check_failed) ok = 0;
+  in_compiles_check = prev_in;
+  compiles_check_failed = prev_failed;
   parse_locals_count = saved_locals;
   expect(")");
   return ok;

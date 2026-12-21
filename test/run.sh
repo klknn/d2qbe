@@ -139,6 +139,7 @@ for d2std_mod in source/d2std/sumtype.d source/d2std/container.d; do
 done
 echo "d2std colocated unittests passed under $D2QBE!"
 assert_v2 0 "$(cat test/unpack_test.d)"
+assert_v2 0 "$(cat test/const_test.d)"
 assert_v2 0 "$(cat test/opapply_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
 assert_v2 0 "$(cat test/range_foreach_test.d)"
