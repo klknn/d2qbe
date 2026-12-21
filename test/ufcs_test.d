@@ -101,6 +101,19 @@ int slice_first(int[] s) {
   return s[0];
 }
 
+// Single-level multi-param function templates for UFCS + partial IFTI
+T cast_to(T, S)(S v) {
+  return cast(T) v;
+}
+
+T scale_to(T, S)(S v, T factor) {
+  return cast(T) v * factor;
+}
+
+T id_val(T)(T v) {
+  return v;
+}
+
 extern (C) int main() {
   // 1. Basic scalar UFCS
   int x = 10;
@@ -183,6 +196,14 @@ extern (C) int main() {
   assert(int.init == 0);
   assert(int.alignof == 4);
   assert(Counter.sizeof == 4);
+
+  // 12. Single-level multi-param function template UFCS (paren-less & with args)
+  double dv = 3.9;
+  assert(dv.cast_to!int == 3);
+  assert(3.9.cast_to!int == 3);
+  assert(dv.cast_to!int() == 3);
+  assert(dv.scale_to!int(10) == 30);
+  assert(x.id_val!int == 10);
 
   return 0;
 }

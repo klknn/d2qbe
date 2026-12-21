@@ -1605,6 +1605,18 @@ Node* parse_postfix(Node* node) {
               }
             }
             dot_node.ident = make_synth_token(TokenKind.TK_identifier, umangled);
+          } else if (find_template(ukey) != null) {
+            Node* ucall = new_node(NodeKind.NK_funcall);
+            NodeList* utail = push_back(&ucall.args, node);
+            for (NodeList* ca = &call.args; ca && ca.value; ca = ca.next) {
+              utail = push_back(utail, ca.value);
+            }
+            char* final_m = try_instantiate_ifti(ukey, ucall, &m_expl_args[0], m_expl_count);
+            if (final_m) {
+              ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+              node = ucall;
+              continue;
+            }
           }
         }
         node = call;
@@ -1623,6 +1635,21 @@ Node* parse_postfix(Node* node) {
                 node = ucall;
                 continue;
               }
+            } else if (find_fn_symbol_by_name(umangled) != null) {
+              Node* ucall = new_node(NodeKind.NK_funcall);
+              push_back(&ucall.args, node);
+              ucall.ident = make_synth_token(TokenKind.TK_identifier, umangled);
+              node = ucall;
+              continue;
+            }
+          } else if (find_template(ukey) != null) {
+            Node* ucall = new_node(NodeKind.NK_funcall);
+            push_back(&ucall.args, node);
+            char* final_m = try_instantiate_ifti(ukey, ucall, &m_expl_args[0], m_expl_count);
+            if (final_m) {
+              ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+              node = ucall;
+              continue;
             }
           }
         }
