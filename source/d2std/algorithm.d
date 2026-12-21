@@ -349,3 +349,94 @@ unittest {
     assert(hs[i] == cast(int) i);
   }
 }
+
+// --- Slice range primitives (std.range.primitives) ---
+
+bool empty(T)(const(T)[] a) {
+  return a.length == 0;
+}
+
+ref inout(T) front(T)(inout(T)[] a) {
+  assert(a.length > 0);
+  return a[0];
+}
+
+void popFront(T)(ref T[] a) {
+  assert(a.length > 0);
+  a = a[1 .. $];
+}
+
+ref inout(T) back(T)(inout(T)[] a) {
+  assert(a.length > 0);
+  return a[$ - 1];
+}
+
+void popBack(T)(ref T[] a) {
+  assert(a.length > 0);
+  a = a[0 .. $ - 1];
+}
+
+// --- Lazy range iteration (std.algorithm.iteration) ---
+
+struct MapResult(alias fun, R) {
+  R _src;
+
+  this(R src) { _src = src; }
+
+  bool empty() const { return _src.empty(); }
+  auto front() { return fun(_src.front()); }
+  void popFront() { _src.popFront(); }
+}
+
+template map(alias fun) {
+  MapResult!(fun, R) map(R)(R r) {
+    return MapResult!(fun, R)(r);
+  }
+}
+
+struct FilterResult(alias pred, R) {
+  R _src;
+
+  this(R src) {
+    _src = src;
+    while (!_src.empty() && !pred(_src.front())) {
+      _src.popFront();
+    }
+  }
+
+  bool empty() const { return _src.empty(); }
+  auto front() { return _src.front(); }
+
+  void popFront() {
+    _src.popFront();
+    while (!_src.empty() && !pred(_src.front())) {
+      _src.popFront();
+    }
+  }
+}
+
+template filter(alias pred) {
+  FilterResult!(pred, R) filter(R)(R r) {
+    return FilterResult!(pred, R)(r);
+  }
+}
+
+template fold(alias fun) {
+  S fold(R, S)(R r, S seed) {
+    S acc = seed;
+    while (!r.empty()) {
+      acc = fun(acc, r.front());
+      r.popFront();
+    }
+    return acc;
+  }
+}
+
+auto sum(R)(R r) {
+  typeof(r.front()) acc = 0;
+  while (!r.empty()) {
+    acc = acc + r.front();
+    r.popFront();
+  }
+  return acc;
+}

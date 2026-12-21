@@ -127,7 +127,7 @@ assert_v2 0 "$(cat test/std_traits_test.d)"
 assert_v2 0 "$(cat test/delegate_test.d)"
 # Run colocated d2std unittests directly via `d2qbe -unittest`
 # (sumtype.d imports conv.d & typecons.d; container.d imports algorithm.d)
-for d2std_mod in source/d2std/sumtype.d source/d2std/container.d; do
+for d2std_mod in source/d2std/sumtype.d source/d2std/container.d source/d2std/range.d; do
   $D2QBE -unittest "$d2std_mod" > tmp.s
   $QBE $QBE_FLAGS < tmp.s > tmp_qbe.s
   cc -o tmp tmp_qbe.s ext.${OBJ_EXT}

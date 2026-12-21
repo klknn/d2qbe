@@ -1367,10 +1367,12 @@ void flush_deferred_lambdas() {
     for (int i = 0; i < locals_count; i++) saved_locals[i] = locals[i];
     int saved_reg = reg_counter;
     int saved_raii = active_raii_stack_count;
+    Type saved_ret_type = current_fn.return_type;
 
     locals_count = 0;
     reg_counter = 0;
     active_raii_stack_count = 0;
+    current_fn.return_type = dl.ret_type;
 
     bool is_void = dl.ret_type.ptr_depth == 0 && !dl.ret_type.is_ref &&
                    dl.ret_type.fn_type_id == 0 && strcmp(dl.ret_type.name, "void") == 0;
@@ -1465,6 +1467,7 @@ void flush_deferred_lambdas() {
     for (int i = 0; i < locals_count; i++) locals[i] = saved_locals[i];
     reg_counter = saved_reg;
     active_raii_stack_count = saved_raii;
+    current_fn.return_type = saved_ret_type;
   }
   deferred_lambdas_count = 0;
 }
@@ -2122,15 +2125,23 @@ void gen_foreach_range(Node* node, Type* agg_t) {
   printf("  jnz %%t%d, @forend%d, @forthen%d\n", empty_val, label_id, label_id);
   printf("@forthen%d\n", label_id);
 
+  Node* front_expr = front_dot;
+  bool front_is_mem = false;
+  if (find_dot_ufcs(front_dot, false, &front_is_mem) != null) {
+    Node* front_call = new_node(NodeKind.NK_funcall);
+    front_call.lhs = front_dot;
+    front_expr = front_call;
+  }
+
   Node* elem_decl = new_node(NodeKind.NK_var_decl);
   elem_decl.ident = node.ident;
   elem_decl.type = node.type;
   if (node.type.is_ref) {
     Node* addr_node = new_node(NodeKind.NK_addr);
-    addr_node.lhs = front_dot;
+    addr_node.lhs = front_expr;
     elem_decl.lhs = addr_node;
   } else {
-    elem_decl.lhs = front_dot;
+    elem_decl.lhs = front_expr;
   }
   gen(elem_decl);
 

@@ -139,7 +139,7 @@ unittest: unittest-frontend unittest-backend unittest-d2std
 	dub test
 
 unittest-d2std:
-	$(DC) -g -w -Isource -unittest -main source/d2std/conv.d source/d2std/typecons.d source/d2std/sumtype.d source/d2std/algorithm.d source/d2std/container.d -of=unittest_d2std
+	$(DC) -g -w -Isource -unittest -main source/d2std/conv.d source/d2std/typecons.d source/d2std/sumtype.d source/d2std/algorithm.d source/d2std/range.d source/d2std/container.d -of=unittest_d2std
 	./unittest_d2std
 	rm -f unittest_d2std unittest_d2std.exe unittest_d2std.obj unittest_d2std.pdb
 

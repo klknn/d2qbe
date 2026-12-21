@@ -1584,6 +1584,14 @@ Node* parse_postfix(Node* node) {
               resolved_member = true;
             }
           }
+          if (!resolved_member) {
+            for (int fi = 0; fi < registered_functions_count; fi++) {
+              if (strcmp(registered_functions[fi].unmangled_name, tmpl_key) == 0) {
+                resolved_member = true;
+                break;
+              }
+            }
+          }
           check_const_receiver_method(node, recv_t.name, dot_node.ident);
         }
         if (!resolved_member && method_had_bang) {
@@ -1612,6 +1620,21 @@ Node* parse_postfix(Node* node) {
               utail = push_back(utail, ca.value);
             }
             char* final_m = try_instantiate_ifti(ukey, ucall, &m_expl_args[0], m_expl_count);
+            if (final_m) {
+              ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+              node = ucall;
+              continue;
+            }
+          }
+        } else if (!resolved_member && !method_had_bang) {
+          char* ukey = dup_tok_str(mem_tok);
+          if (find_template(ukey) != null) {
+            Node* ucall = new_node(NodeKind.NK_funcall);
+            NodeList* utail = push_back(&ucall.args, node);
+            for (NodeList* ca = &call.args; ca && ca.value; ca = ca.next) {
+              utail = push_back(utail, ca.value);
+            }
+            char* final_m = try_instantiate_ifti(ukey, ucall, null, 0);
             if (final_m) {
               ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
               node = ucall;
@@ -2785,6 +2808,32 @@ unittest {
   assert(st.value.statements.next == null || st.value.statements.next.value == null);
 }
 
+/// Infers the element type of a `foreach` aggregate (slice, static array, or range struct).
+bool infer_foreach_elem_type(Node* start_expr, bool is_reverse, Type* out_elem_t) {
+  Type agg_t;
+  if (!infer_expr_type(start_expr, &agg_t)) return false;
+  if (agg_t.is_slice) {
+    *out_elem_t = agg_t;
+    out_elem_t.is_slice = false;
+    return true;
+  }
+  if (agg_t.array_dims > 0) {
+    *out_elem_t = agg_t;
+    out_elem_t.array_dims = agg_t.array_dims - 1;
+    for (int d = 0; d < out_elem_t.array_dims; d++) out_elem_t.array_sizes[d] = agg_t.array_sizes[d + 1];
+    return true;
+  }
+  if (agg_t.name != null && find_struct(agg_t.name) != null) {
+    Token ftok;
+    ftok.str = cast(char*) (is_reverse ? "back" : "front");
+    ftok.len = is_reverse ? 4 : 5;
+    if (find_method_return_type(agg_t.name, &ftok, out_elem_t)) return true;
+    *out_elem_t = agg_t;
+    return true;
+  }
+  return false;
+}
+
 Node* parse_foreach() {
   bool is_reverse = consume("foreach_reverse");
   if (!is_reverse) expect("foreach");
@@ -2864,22 +2913,11 @@ Node* parse_foreach() {
     end_expr = expr();
   }
   expect(")");
+  Type elem_t;
+  bool has_elem_t = !is_range && infer_foreach_elem_type(start_expr, is_reverse, &elem_t);
+  int saved_fe_locals = parse_locals_count;
   Node* loop_body = null;
   if (unpack_pat != null) {
-    Type agg_t;
-    Type elem_t;
-    if (infer_expr_type(start_expr, &agg_t)) {
-      if (agg_t.is_slice) {
-        elem_t = agg_t;
-        elem_t.is_slice = false;
-      } else if (agg_t.array_dims > 0) {
-        elem_t = agg_t;
-        elem_t.array_dims = agg_t.array_dims - 1;
-        for (int d = 0; d < elem_t.array_dims; d++) elem_t.array_sizes[d] = agg_t.array_sizes[d + 1];
-      } else {
-        elem_t = agg_t;
-      }
-    }
     Node* wrapped = new_empty_block();
     NodeList* wtail = &wrapped.statements;
     Node* fe_lvar = new_node(NodeKind.NK_lvar);
@@ -2889,8 +2927,19 @@ Node* parse_foreach() {
     wtail = push_back(wtail, raw_body);
     loop_body = wrapped;
   } else {
+    Token* elem_id = ident2 ? ident2 : ident1;
+    if (elem_id != null) {
+      Type* reg_tp = ident2 ? &type2 : &type1;
+      if (reg_tp.name != null && strcmp(reg_tp.name, "auto") == 0 && has_elem_t) {
+        reg_tp = &elem_t;
+      }
+      if (reg_tp.name != null && strcmp(reg_tp.name, "auto") != 0) {
+        register_parse_local(dup_tok_str(elem_id), reg_tp);
+      }
+    }
     loop_body = stmt();
   }
+  parse_locals_count = saved_fe_locals;
   
   if (is_range) {
     Node* idx_decl = new_node(NodeKind.NK_var_decl);

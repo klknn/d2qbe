@@ -392,6 +392,27 @@ bool infer_expr_type(Node* e, Type* out_t) {
   }
   if (e.kind == NodeKind.NK_lvar) {
     if (find_parse_var(e.ident, out_t)) return true;
+    Token this_tok;
+    this_tok.str = cast(char*) "this";
+    this_tok.len = 4;
+    Type this_t;
+    if (find_parse_var(&this_tok, &this_t) && this_t.name != null) {
+      StructType* st = find_struct(this_t.name);
+      if (st) {
+        Member* m = find_member(st, e.ident);
+        if (m) {
+          *out_t = m.type;
+          int bq = (this_t.qualifiers | this_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+          if (bq != 0) {
+            out_t.qualifiers |= bq;
+            if (out_t.ptr_depth > 0 || out_t.is_slice || out_t.array_dims > 0) {
+              out_t.elem_qualifiers |= bq;
+            }
+          }
+          return true;
+        }
+      }
+    }
     int dummy_val;
     if (lookup_constant(e.ident, &dummy_val)) { init_plain_type(out_t, "int"); return true; }
     return false;

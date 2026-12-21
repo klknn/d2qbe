@@ -304,6 +304,18 @@ Token* type_to_tokens(Type* t) {
     }
   }
   if (!tb.head) tb.push_synth(TokenKind.TK_identifier, t.name);
+  int eq = t.elem_qualifiers & ~t.qualifiers;
+  if ((t.ptr_depth > 0 || t.is_slice || t.array_dims > 0) && eq != 0) {
+    Token* elem_head = tb.head;
+    if ((eq & QUAL_CONST) != 0) elem_head = wrap_tokens_qualifier(elem_head, "const");
+    if ((eq & QUAL_IMMUTABLE) != 0) elem_head = wrap_tokens_qualifier(elem_head, "immutable");
+    if ((eq & QUAL_SHARED) != 0) elem_head = wrap_tokens_qualifier(elem_head, "shared");
+    if ((eq & QUAL_INOUT) != 0) elem_head = wrap_tokens_qualifier(elem_head, "inout");
+    tb.head = elem_head;
+    Token* tail = elem_head;
+    while (tail && tail.next) tail = tail.next;
+    tb.tail = tail;
+  }
   for (int i = 0; i < t.ptr_depth; i++) tb.push_synth(TokenKind.TK_reserved, "*");
   for (int i = t.array_dims - 1; i >= 0; i--) {
     tb.push_synth(TokenKind.TK_reserved, "[");
@@ -394,6 +406,14 @@ int append_mangled_arg(char* dst, int pos, TemplateArg* arg) {
     if ((arg_type.qualifiers & QUAL_IMMUTABLE) != 0) dst[pos++] = 'm';
     if ((arg_type.qualifiers & QUAL_SHARED) != 0) dst[pos++] = 'h';
     if ((arg_type.qualifiers & QUAL_INOUT) != 0) dst[pos++] = 'o';
+  }
+  if (arg_type.elem_qualifiers != 0) {
+    dst[pos++] = '_';
+    dst[pos++] = 'e';
+    if ((arg_type.elem_qualifiers & QUAL_CONST) != 0) dst[pos++] = 'c';
+    if ((arg_type.elem_qualifiers & QUAL_IMMUTABLE) != 0) dst[pos++] = 'm';
+    if ((arg_type.elem_qualifiers & QUAL_SHARED) != 0) dst[pos++] = 'h';
+    if ((arg_type.elem_qualifiers & QUAL_INOUT) != 0) dst[pos++] = 'o';
   }
   return pos;
 }
@@ -1045,8 +1065,14 @@ char* instantiate_template_with_args(TemplateSymbol* tmpl, TemplateArg* args, in
   }
   char* name = mangle_template_name_args(tmpl.name, &eff_args[0], eff_count);
   match_template_specializations(tmpl, &eff_args[0], &eff_count);
-  if (is_template_instantiated(name) || is_registered_template_member(name)) return name;
-  mark_template_instantiated(name);
+  char* dedup_key = name;
+  if (tmpl.fn_params_start != null) {
+    int ov_idx = cast(int)(tmpl - &registered_templates[0]);
+    dedup_key = cast(char*) calloc(1, strlen(name) + 16);
+    sprintf(dedup_key, "%s__ov%d", name, ov_idx);
+  }
+  if (is_template_instantiated(dedup_key) || (dedup_key == name && is_registered_template_member(name))) return name;
+  mark_template_instantiated(dedup_key);
 
   TemplateArg[MAX_TEMPLATE_PARAMS] subst_args;
   int subst_count = prepare_variadic_subst_args(tmpl, &eff_args[0], eff_count, &subst_args[0]);
@@ -1167,16 +1193,15 @@ char* try_match_ifti_candidate(TemplateSymbol* cand, Type* call_types, int num_c
   int fi = 0;
   while (fp && fp != cand.fn_params_end && !tok_eq(fp, ")")) {
     if (tok_eq(fp, "scope") || tok_eq(fp, "ref")) { fp = fp.next; continue; }
-    bool formal_const = false;
+    bool formal_qual_paren = false;
     if (fp && is_type_qualifier(fp.str, fp.len)) {
-      if (tok_eq(fp, "const")) formal_const = true;
       fp = fp.next;
-      if (fp && tok_eq(fp, "(")) fp = fp.next;
+      if (fp && tok_eq(fp, "(")) { formal_qual_paren = true; fp = fp.next; }
     }
     Token* ptype_tok = fp;
     int pidx = find_template_param_index(cand, ptype_tok);
     if (fp) fp = fp.next;
-    if (formal_const && fp && tok_eq(fp, ")")) fp = fp.next;
+    if (formal_qual_paren && fp && tok_eq(fp, ")")) fp = fp.next;
     int fstars = 0;
     while (fp && tok_eq(fp, "*")) { fstars++; fp = fp.next; }
     bool fslice = false;
