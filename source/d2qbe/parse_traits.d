@@ -387,7 +387,7 @@ bool infer_expr_type(Node* e, Type* out_t) {
   if (e.kind == NodeKind.NK_str_literal) {
     init_plain_type(out_t, "char");
     out_t.ptr_depth = 1;
-    out_t.qualifiers = QUAL_CONST;
+    out_t.elem_qualifiers = QUAL_IMMUTABLE;
     return true;
   }
   if (e.kind == NodeKind.NK_lvar) {
@@ -475,8 +475,11 @@ bool eval_compiles_block_stmt() {
     if (!id) return false;
     register_parse_local(dup_tok_str(id), &vt);
     if (consume("=")) {
+      Node* init_e = expr();
       Type rt;
-      if (!infer_expr_type(expr(), &rt)) return false;
+      if (!infer_expr_type(init_e, &rt)) return false;
+      check_qualifier_compat(&vt, init_e);
+      if (compiles_check_failed) return false;
     }
     return consume(";");
   }

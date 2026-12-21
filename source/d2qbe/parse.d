@@ -1325,30 +1325,49 @@ void check_mutable_lvalue(Node* lhs) {
   }
 }
 
-/// Checks that calling `struct_name.mem_tok` on a `const`/`immutable`/`inout` receiver only targets a `const` or `inout` method.
+/// Checks qualifier compatibility when assigning/initializing a pointer or slice `lhs_t = rhs_node`.
+void check_qualifier_compat(Type* lhs_t, Node* rhs_node) {
+  if (!lhs_t || !rhs_node) return;
+  if (lhs_t.ptr_depth == 0 && !lhs_t.is_slice) return;
+  if (rhs_node.kind == NodeKind.NK_num && rhs_node.val == 0) return;
+  Type rhs_t;
+  if (!infer_expr_type(rhs_node, &rhs_t)) return;
+  if (rhs_t.ptr_depth == 0 && !rhs_t.is_slice && rhs_t.array_dims == 0) return;
+  int lq = (lhs_t.qualifiers | lhs_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+  int rq = (rhs_t.qualifiers | rhs_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+  if ((lq == QUAL_IMMUTABLE && rq != QUAL_IMMUTABLE) || (lq == 0 && rq != 0)) {
+    if (in_compiles_check) { compiles_check_failed = true; return; }
+    error_at(token ? token.str : user_input, "incompatible const/immutable qualifier conversion");
+  }
+}
+
+/// Checks that calling `struct_name.mem_tok` on `recv` matches the method's `mutable`/`const`/`immutable`/`inout` qualifier.
 void check_const_receiver_method(Node* recv, const(char)* struct_name, const(Token)* mem_tok) {
   if (!recv || !struct_name || !mem_tok) return;
   Type rt;
   if (!infer_expr_type(recv, &rt)) return;
-  bool recv_const = ((rt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0) ||
-                    (rt.ptr_depth > 0 && (rt.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0);
-  if (!recv_const) return;
+  int recv_q = extract_inout_source_qual(&rt);
   char[256] mkey;
   snprintf(&mkey[0], 256, "_D_struct_%s_%.*s", struct_name, mem_tok.len, mem_tok.str);
   bool found_any = false;
-  bool found_const = false;
+  bool found_compat = false;
   for (int fi = 0; fi < registered_functions_count; fi++) {
     if (strcmp(registered_functions[fi].unmangled_name, &mkey[0]) == 0) {
       found_any = true;
-      if (registered_functions[fi].is_const || registered_functions[fi].is_inout) {
-        found_const = true;
+      FunctionSymbol* fs = &registered_functions[fi];
+      bool ok = false;
+      if (fs.is_const || fs.is_inout) ok = true;
+      else if (fs.is_immutable) ok = (recv_q == QUAL_IMMUTABLE);
+      else ok = (recv_q == 0);
+      if (ok) {
+        found_compat = true;
         break;
       }
     }
   }
-  if (found_any && !found_const) {
+  if (found_any && !found_compat) {
     if (in_compiles_check) { compiles_check_failed = true; return; }
-    error("cannot call mutable method on const or immutable object");
+    error_at(token ? token.str : user_input, "cannot call method with incompatible const/immutable qualifier");
   }
 }
 
@@ -2340,6 +2359,8 @@ Node* parse_assign() {
   if (consume("=")) {
     Node* rhs = parse_assign();
     check_mutable_lvalue(lhs);
+    Type lhs_qt;
+    if (infer_expr_type(lhs, &lhs_qt)) check_qualifier_compat(&lhs_qt, rhs);
     if (lhs.kind == NodeKind.NK_index) {
       Node* ia_call = try_lower_struct_op("opIndexAssign", null, lhs.lhs, rhs, lhs.rhs);
       if (ia_call) return ia_call;
@@ -3024,6 +3045,9 @@ Node* parse_var_decl_stmt(bool is_static_local) {
   node.is_static = is_static_local;
   if (consume("=")) {
     node.lhs = expr();
+    if (strcmp(node.type.name, "auto") != 0) {
+      check_qualifier_compat(&node.type, node.lhs);
+    }
   }
   expect(";");
   char* vname = cast(char*) calloc(1, ident.len + 1);
@@ -4112,6 +4136,7 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   bool fn_pure = pending_fn_pure;
   bool fn_nogc = pending_fn_nogc;
   bool fn_const = false;
+  bool fn_immutable = false;
   bool fn_inout = false;
   pending_fn_nothrow = false;
   pending_fn_pure = false;
@@ -4119,7 +4144,8 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   while (true) {
     if (consume("nothrow")) { fn_nothrow = true; }
     else if (consume("pure")) { fn_pure = true; }
-    else if (consume("const") || consume("immutable")) { fn_const = true; }
+    else if (consume("const")) { fn_const = true; }
+    else if (consume("immutable")) { fn_immutable = true; }
     else if (consume("inout")) { fn_inout = true; }
     else if (is_token("@") && token.next && token.next.len == 4 && strncmp(token.next.str, "nogc", 4) == 0) {
       expect("@");
@@ -4130,8 +4156,12 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
       break;
     }
   }
-  if ((fn_const || fn_inout) && struct_name != null && i > 0) {
-    node.params_types[0].elem_qualifiers |= fn_const ? QUAL_CONST : QUAL_INOUT;
+  int this_q = 0;
+  if (fn_const) this_q |= QUAL_CONST;
+  if (fn_immutable) this_q |= QUAL_IMMUTABLE;
+  if (fn_inout) this_q |= QUAL_INOUT;
+  if (this_q != 0 && struct_name != null && i > 0) {
+    node.params_types[0].elem_qualifiers |= this_q;
   }
   FunctionSymbol* fs_reg = find_fn_symbol_by_name(mangled);
   if (fs_reg) {
@@ -4139,9 +4169,10 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     fs_reg.is_pure = fn_pure;
     fs_reg.is_nogc = fn_nogc;
     fs_reg.is_const = fn_const;
+    fs_reg.is_immutable = fn_immutable;
     fs_reg.is_inout = fn_inout;
-    if ((fn_const || fn_inout) && struct_name != null && i > 0) {
-      fs_reg.params_types[0].elem_qualifiers |= fn_const ? QUAL_CONST : QUAL_INOUT;
+    if (this_q != 0 && struct_name != null && i > 0) {
+      fs_reg.params_types[0].elem_qualifiers |= this_q;
     }
     int min_p = i;
     for (int dp = 0; dp < i; dp++) {

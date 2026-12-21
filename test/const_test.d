@@ -1,6 +1,8 @@
 struct Counter {
   int val;
+  this(int v) { val = v; }
   int get() const { return val; }
+  int getImm() immutable { return val; }
   ref inout(int) peek() inout { return val; }
   void inc() { val = val + 1; }
 }
@@ -60,5 +62,30 @@ int main() {
   static assert(!__traits(compiles, { const(int)* q; *id_ptr(q) = 5; }));
   static assert(__traits(compiles, { const Counter cc; int v = cc.get(); }));
   static assert(__traits(compiles, { const Counter cc; int v = cc.peek(); }));
+  // immutable declarations, methods, and qualifier conversion rules
+  immutable ix = 100;
+  immutable auto iy = 23;
+  immutable int iz = ix + iy;
+  assert(iz == 123);
+  immutable(int)* ip = &iz;
+  const(int)* cp_from_imm = ip;
+  assert(*cp_from_imm == 123);
+  immutable(int)* ip2 = id_ptr(ip);
+  assert(*ip2 == 123);
+
+  immutable Counter ic = Counter(55);
+  assert(ic.get() == 55);
+  assert(ic.getImm() == 55);
+  assert(ic.peek() == 55);
+
+  static assert(!__traits(compiles, { immutable int a = 1; a = 2; }));
+  static assert(!__traits(compiles, { immutable int a = 1; a++; }));
+  static assert(!__traits(compiles, { int m = 1; immutable(int)* bad = &m; }));
+  static assert(!__traits(compiles, { const(int)* cptr; immutable(int)* bad = cptr; }));
+  static assert(!__traits(compiles, { immutable(int)* iptr; int* bad = iptr; }));
+  static assert(!__traits(compiles, { Counter mc; int v = mc.getImm(); }));
+  static assert(!__traits(compiles, { const Counter cc; int v = cc.getImm(); }));
+  static assert(__traits(compiles, { immutable Counter icc; int v = icc.getImm(); }));
+  static assert(!__traits(compiles, { immutable Counter icc; icc.peek() = 1; }));
   return 0;
 }
