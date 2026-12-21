@@ -26,44 +26,6 @@ bool _sum_eq(A, B)(A a, B b) {
   }
 }
 
-template isSumType(T) {
-  enum bool isSumType = is(T == struct) && __traits(hasMember, T, "_is_sumtype");
-}
-
-template canMatch(alias handler, Ts...) {
-  static if (Ts.length == 1) {
-    enum bool canMatch = __traits(compiles, handler(Ts[0].init));
-  } else static if (Ts.length == 2) {
-    enum bool canMatch = __traits(compiles, handler(Ts[0].init, Ts[1].init));
-  } else {
-    enum bool canMatch = false;
-  }
-}
-
-template has(T) {
-  bool has(ST)(ST s) {
-    static foreach (i; 0 .. ST._length) {
-      if (s._tag == i) {
-        return is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T);
-      }
-    }
-    return false;
-  }
-}
-
-template get(T) {
-  T get(ST)(ST s) {
-    static foreach (i; 0 .. ST._length) {
-      static if (is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T)) {
-        if (s._tag == i) {
-          return mixin("s._storage._v" ~ _d2std_itoa(i));
-        }
-      }
-    }
-    assert(false);
-  }
-}
-
 template match(handlers...) {
   auto match(ST)(ST s) {
     static foreach (i; 0 .. ST._length) {
@@ -130,6 +92,10 @@ version (unittest) {
     bool opEquals(_SumTestPt rhs) { return x == rhs.x && y == rhs.y; }
   }
 
+  struct _ContainsSumType {
+    SumType!int payload;
+  }
+
   int _sum_test_visited = 0;
 
   int _sum_test_dispatch(handlers...)(int x) {
@@ -142,66 +108,144 @@ version (unittest) {
   }
 }
 
+// Phobos std.sumtype: Construction, Assignment, Self-assignment
 unittest {
-  SumType!(int, double, _SumTestPt) s_int = SumType!(int, double, _SumTestPt)(21);
-  SumType!(int, double, _SumTestPt) s_dbl = SumType!(int, double, _SumTestPt)(6.5);
-  SumType!(int, double, _SumTestPt) s_pt = SumType!(int, double, _SumTestPt)(_SumTestPt(10, 32));
+  alias MySum = SumType!(int, double);
+  MySum x = MySum(42);
+  MySum y = MySum(3.14);
+  x = 3.14;
+  assert(x == y);
+  y = MySum(7);
+  x = y;
+  assert(x == MySum(7));
+}
 
-  static assert(isSumType!(SumType!(int, double, _SumTestPt)));
-  static assert(!isSumType!int);
-  static assert(!isSumType!_SumTestPt);
-  static assert(canMatch!((int i) => i * 2, int));
-  static assert(!canMatch!((int i) => i * 2, _SumTestPt));
-  static assert(canMatch!(_sum_eq, int, double));
+// Phobos std.sumtype: Equality
+unittest {
+  alias MySum = SumType!(int, double);
+  assert(MySum(123) == MySum(123));
+  assert(MySum(123) != MySum(456));
+  assert(MySum(123) != MySum(123.0));
+  assert(MySum(123) != MySum(456.0));
+}
 
-  // Phobos free-function & UFCS `has!T` and `get!T`
-  assert(s_int.has!int && !s_int.has!double && !has!_SumTestPt(s_int));
-  assert(s_int.get!int == 21 && get!int(s_int) == 21);
-  assert(s_dbl.has!double && s_dbl.get!double == 6.5);
-  assert(s_pt.has!_SumTestPt && s_pt.get!_SumTestPt == _SumTestPt(10, 32));
+// Phobos std.sumtype: match returning int, double, struct (paren-less UFCS & free call)
+unittest {
+  alias S3 = SumType!(int, double, _SumTestPt);
+  S3 s_int = S3(21);
+  S3 s_dbl = S3(6.5);
+  S3 s_pt = S3(_SumTestPt(10, 32));
 
-  assert(s_int.match!((int i) => i == 21, _ => false));
-  assert(s_dbl.match!((double d) => d == 6.5, _ => false));
-  assert(s_pt.match!((_SumTestPt p) => p.x == 10 && p.y == 32, _ => false));
-
-  assert(s_int == SumType!(int, double, _SumTestPt)(21));
-  assert(s_int != SumType!(int, double, _SumTestPt)(99));
-  assert(s_int != s_dbl);
-  assert(s_pt == SumType!(int, double, _SumTestPt)(_SumTestPt(10, 32)));
-
-  // Phobos paren-less UFCS match returning int
   int m1 = s_int.match!((int i) => i * 2, (double d) => cast(int)(d * 10.0), (_SumTestPt p) => p.x + p.y);
   int m2 = s_dbl.match!((int i) => i * 2, (double d) => cast(int)(d * 10.0), (_SumTestPt p) => p.x + p.y);
   int m3 = match!((int i) => i * 2, (double d) => cast(int)(d * 10.0), (_SumTestPt p) => p.x + p.y)(s_pt);
   assert(m1 == 42 && m2 == 65 && m3 == 42);
 
-  int w1 = _sum_test_dispatch!((_SumTestPt p) => 0, (int i) => i * 2)(21);
-  int w2 = _sum_test_dispatch!((_SumTestPt p) => 0, x => x + 10)(32);
-  int w3 = _sum_test_dispatch!((_SumTestPt p) => 0, _ => -1)(99);
-  assert(w1 == 42 && w2 == 42 && w3 == -1);
-
-  // match returning double (inferred via auto return)
   double d1 = s_int.match!((int i) => cast(double) i * 2.0, (double d) => d, (_SumTestPt p) => cast(double)(p.x + p.y));
   double d2 = s_dbl.match!((int i) => cast(double) i * 2.0, (double d) => d, (_SumTestPt p) => cast(double)(p.x + p.y));
   assert(d1 == 42.0 && d2 == 6.5);
 
-  // match returning struct (inferred via auto return)
   _SumTestPt mp = s_int.match!((int i) => _SumTestPt(i, i + 1), (double d) => _SumTestPt(0, 0), (_SumTestPt p) => p);
   assert(mp.x == 21 && mp.y == 22);
+}
 
-  // match returning void (inferred via auto return)
+// Phobos std.sumtype: match returning void and wildcard handlers
+unittest {
+  alias S3 = SumType!(int, double, _SumTestPt);
+  S3 s_int = S3(21);
+  S3 s_pt = S3(_SumTestPt(10, 32));
+
   _sum_test_visited = 0;
   s_int.match!((int i) { _sum_test_visited += i; }, (double d) { _sum_test_visited += cast(int) d; }, (_SumTestPt p) { _sum_test_visited += p.x + p.y; });
   s_pt.match!((int i) { _sum_test_visited += i; }, (double d) { _sum_test_visited += cast(int) d; }, (_SumTestPt p) { _sum_test_visited += p.x + p.y; });
   assert(_sum_test_visited == 63);
 
-  // 2-argument multiple-dispatch match
-  assert(match!(_sum_eq)(s_int, SumType!(int, double, _SumTestPt)(21)));
-  assert(!match!(_sum_eq)(s_int, s_dbl));
+  assert(_sum_test_dispatch!((_SumTestPt p) => 0, (int i) => i * 2)(21) == 42);
+  assert(_sum_test_dispatch!((_SumTestPt p) => 0, x => x + 10)(32) == 42);
+  assert(_sum_test_dispatch!((_SumTestPt p) => 0, _ => -1)(99) == -1);
+}
 
-  // opAssign switching active variant
-  s_int = 7.5;
-  assert(s_int.match!((double d) => d == 7.5, _ => false));
-  s_int = _SumTestPt(1, 2);
-  assert(s_int == SumType!(int, double, _SumTestPt)(_SumTestPt(1, 2)));
+// Phobos std.sumtype: 2-argument multiple-dispatch match
+unittest {
+  alias S3 = SumType!(int, double, _SumTestPt);
+  S3 s_int = S3(21);
+  S3 s_dbl = S3(6.5);
+  assert(match!(_sum_eq)(s_int, S3(21)));
+  assert(!match!(_sum_eq)(s_int, s_dbl));
+}
+
+template isSumType(T) {
+  enum bool isSumType = is(T == struct) && __traits(hasMember, T, "_is_sumtype");
+}
+
+// Phobos std.sumtype: isSumType
+unittest {
+  static assert(isSumType!(SumType!int));
+  static assert(isSumType!(SumType!(int, double, _SumTestPt)));
+  static assert(!isSumType!int);
+  static assert(!isSumType!_ContainsSumType);
+}
+
+template canMatch(alias handler, Ts...) {
+  static if (Ts.length == 1) {
+    enum bool canMatch = __traits(compiles, handler(Ts[0].init));
+  } else static if (Ts.length == 2) {
+    enum bool canMatch = __traits(compiles, handler(Ts[0].init, Ts[1].init));
+  } else {
+    enum bool canMatch = false;
+  }
+}
+
+// Phobos std.sumtype: canMatch
+unittest {
+  static assert(canMatch!((int i) => i * 2, int));
+  static assert(!canMatch!((int i) => i * 2, _SumTestPt));
+  static assert(canMatch!(_sum_eq, int, double));
+}
+
+template has(T) {
+  bool has(ST)(ST s) {
+    static foreach (i; 0 .. ST._length) {
+      if (s._tag == i) {
+        return is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T);
+      }
+    }
+    return false;
+  }
+}
+
+// Phobos std.sumtype: has (basic usage)
+unittest {
+  string hello = "hello";
+  SumType!(string, double) example = SumType!(string, double)(hello);
+  assert(example.has!string);
+  assert(!example.has!double);
+  assert(!example.has!int);
+  assert(!has!int(example));
+}
+
+template get(T) {
+  T get(ST)(ST s) {
+    static foreach (i; 0 .. ST._length) {
+      static if (is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T)) {
+        if (s._tag == i) {
+          return mixin("s._storage._v" ~ _d2std_itoa(i));
+        }
+      }
+    }
+    assert(false);
+  }
+}
+
+// Phobos std.sumtype: get (basic usage)
+unittest {
+  string hello = "hello";
+  SumType!(string, double) example1 = SumType!(string, double)(hello);
+  SumType!(string, double) example2 = SumType!(string, double)(3.14);
+  assert(example1.get!string == "hello");
+  assert(example2.get!double == 3.14);
+  assert(get!double(example2) == 3.14);
+
+  SumType!(int, _SumTestPt) s_pt = SumType!(int, _SumTestPt)(_SumTestPt(10, 32));
+  assert(s_pt.get!_SumTestPt == _SumTestPt(10, 32));
 }
