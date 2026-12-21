@@ -10,12 +10,8 @@
  */
 module d2std.container;
 
+import core.stdc.stdlib;
 import d2std.algorithm;
-
-extern(C) void* malloc(size_t size);
-extern(C) void* calloc(size_t nmemb, size_t size);
-extern(C) void* realloc(void* ptr, size_t size);
-extern(C) void free(void* ptr);
 
 struct Array(T) {
   T* _ptr;

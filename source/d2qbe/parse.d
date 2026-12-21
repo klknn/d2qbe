@@ -4455,6 +4455,52 @@ void parse_import_decl() {
   register_parsed_module(mod_name);
   
   if (strncmp(mod_name, "core.stdc.", 10) == 0) {
+    const(char)* builtin_decls = null;
+    if (strcmp(mod_name, "core.stdc.stdlib") == 0) {
+      builtin_decls =
+        "extern(C) void* malloc(size_t size);" ~
+        "extern(C) void* calloc(size_t nmemb, size_t size);" ~
+        "extern(C) void* realloc(void* ptr, size_t size);" ~
+        "extern(C) void free(void* ptr);" ~
+        "extern(C) void exit(int status);" ~
+        "extern(C) void abort();" ~
+        "extern(C) int atoi(const(char)* nptr);" ~
+        "extern(C) long strtol(const(char)* nptr, char** endptr, int base);" ~
+        "extern(C) double strtod(const(char)* nptr, char** endptr);";
+    } else if (strcmp(mod_name, "core.stdc.string") == 0) {
+      builtin_decls =
+        "extern(C) void* memcpy(void* dest, const(void)* src, size_t n);" ~
+        "extern(C) void* memmove(void* dest, const(void)* src, size_t n);" ~
+        "extern(C) void* memset(void* s, int c, size_t n);" ~
+        "extern(C) int memcmp(const(void)* s1, const(void)* s2, size_t n);" ~
+        "extern(C) size_t strlen(const(char)* s);" ~
+        "extern(C) int strcmp(const(char)* s1, const(char)* s2);" ~
+        "extern(C) int strncmp(const(char)* s1, const(char)* s2, size_t n);" ~
+        "extern(C) char* strcpy(char* dest, const(char)* src);" ~
+        "extern(C) char* strcat(char* dest, const(char)* src);" ~
+        "extern(C) char* strchr(const(char)* s, int c);";
+    } else if (strcmp(mod_name, "core.stdc.stdio") == 0) {
+      builtin_decls =
+        "extern(C) int printf(const(char)* fmt, ...);" ~
+        "extern(C) int fprintf(void* stream, const(char)* fmt, ...);" ~
+        "extern(C) int sprintf(char* str, const(char)* fmt, ...);" ~
+        "extern(C) int snprintf(char* str, size_t size, const(char)* fmt, ...);" ~
+        "extern(C) int puts(const(char)* s);" ~
+        "extern(C) int putchar(int c);";
+    }
+    if (builtin_decls != null) {
+      Token* saved_tok = token;
+      char* saved_inp = user_input;
+      scope(exit) {
+        token = saved_tok;
+        user_input = saved_inp;
+      }
+      user_input = cast(char*) builtin_decls;
+      token = tokenize(user_input);
+      while (token && token.kind != TokenKind.TK_eof) {
+        parse_top_level();
+      }
+    }
     return;
   }
   
