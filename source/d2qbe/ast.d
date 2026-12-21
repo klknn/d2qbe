@@ -418,18 +418,18 @@ struct TemplateSymbol {
 TemplateSymbol[MAX_TEMPLATES] registered_templates;
 int registered_templates_count = 0;
 
-HashMap!(const(char)[], bool) instantiated_templates_map;
+HashSet!(const(char)[]) instantiated_templates_set;
 
 /// Returns true if a template with mangled name `name` has already been instantiated.
 bool is_template_instantiated(const(char)* name) {
   if (!name) return false;
-  return instantiated_templates_map.contains(name[0 .. strlen(name)]);
+  return instantiated_templates_set.contains(name[0 .. strlen(name)]);
 }
 
 /// Marks a mangled template instantiation name as already instantiated.
 void mark_template_instantiated(const(char)* name) {
   if (!name) return;
-  instantiated_templates_map[name[0 .. strlen(name)]] = true;
+  instantiated_templates_set.insert(name[0 .. strlen(name)]);
 }
 
 struct TypeAlias {
@@ -439,7 +439,7 @@ struct TypeAlias {
 TypeAlias[MAX_ALIASES] registered_aliases;
 int registered_aliases_count = 0;
 
-HashMap!(const(char)[], bool) parsed_modules_map;
+HashSet!(const(char)[]) parsed_modules_set;
 
 /// Reads an entire source file into a null-terminated heap buffer.
 char* read_file_to_string(const(char)* path) {
@@ -458,13 +458,13 @@ char* read_file_to_string(const(char)* path) {
 /// Returns true if `mod_name` has already been parsed during this compilation.
 bool has_parsed_module(const(char)* mod_name) {
   if (!mod_name) return false;
-  return parsed_modules_map.contains(mod_name[0 .. strlen(mod_name)]);
+  return parsed_modules_set.contains(mod_name[0 .. strlen(mod_name)]);
 }
 
 /// Marks `mod_name` as parsed to prevent duplicate module imports.
 void register_parsed_module(const(char)* mod_name) {
   if (!mod_name) return;
-  parsed_modules_map[mod_name[0 .. strlen(mod_name)]] = true;
+  parsed_modules_set.insert(mod_name[0 .. strlen(mod_name)]);
 }
 
 /// Resolves a dotted D module name (e.g. `d2qbe.ast`) to a filesystem `.d` path.
@@ -1002,11 +1002,11 @@ void reset_ast_state() {
   parse_globals_count = 0;
   registered_functions_count = 0;
   registered_templates_count = 0;
-  instantiated_templates_map.clear();
+  instantiated_templates_set.clear();
   registered_aliases_count = 0;
   registered_fn_types_count = 0;
   constants_count = 0;
-  parsed_modules_map.clear();
+  parsed_modules_set.clear();
   active_with_enums_count = 0;
   active_with_structs_count = 0;
   code_count = 0;

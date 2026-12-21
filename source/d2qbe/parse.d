@@ -4606,7 +4606,7 @@ unittest {
   fclose(tmp_f);
   
   registered_functions_count = 0;
-  parsed_modules_map.clear();
+  parsed_modules_set.clear();
   user_input = cast(char*) "import test_import_module;";
   token = tokenize(user_input);
   program();

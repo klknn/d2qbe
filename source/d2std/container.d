@@ -323,3 +323,65 @@ unittest {
   assert(!syms.contains("foo"));
   assert(syms.get("bar", 0) == 42);
 }
+
+struct HashSet(T) {
+  HashMap!(T, ubyte) _map;
+
+  size_t length() const { return _map.length(); }
+  bool empty() const { return _map.empty(); }
+
+  void insert(T val) {
+    _map.insert(val, 1);
+  }
+
+  void opOpAssign(string op)(T val) {
+    static if (op == "~") {
+      this.insert(val);
+    }
+  }
+
+  bool contains(T val) const {
+    return _map.contains(val);
+  }
+
+  bool remove(T val) {
+    return _map.remove(val);
+  }
+
+  void clear() {
+    _map.clear();
+  }
+
+  ~this() {
+    if (_map._entries != null) {
+      free(_map._entries);
+      _map._entries = null;
+      _map._cap = 0;
+      _map._len = 0;
+      _map._used = 0;
+    }
+  }
+}
+
+// HashSet with integer and string elements: insert, ~=, contains, remove, clear
+unittest {
+  HashSet!int s;
+  assert(s.empty());
+  s.insert(10);
+  s ~= 20;
+  s.insert(10);
+  assert(s.length() == 2);
+  assert(s.contains(10) && s.contains(20) && !s.contains(30));
+  assert(s.remove(10));
+  assert(!s.remove(10));
+  assert(!s.contains(10) && s.length() == 1);
+  s.clear();
+  assert(s.empty());
+
+  HashSet!string mods;
+  mods.insert("d2qbe.ast");
+  mods ~= "d2qbe.parse";
+  assert(mods.length() == 2);
+  assert(mods.contains("d2qbe.ast") && mods.contains("d2qbe.parse"));
+  assert(!mods.contains("d2qbe.missing"));
+}
