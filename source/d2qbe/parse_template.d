@@ -1202,8 +1202,14 @@ char* try_match_ifti_candidate(TemplateSymbol* cand, Type* call_types, int num_c
     if (pidx >= 0 && !cand.param_is_value[pidx] && !cand.param_is_alias[pidx]) {
       Type ct = call_types[fi];
       if (fslice) {
-        if (!ct.is_slice) return null;
-        ct.is_slice = false;
+        if (ct.is_slice) {
+          ct.is_slice = false;
+        } else if (ct.ptr_depth == 1 && ct.name != null && strcmp(ct.name, "char") == 0) {
+          ct.ptr_depth = 0;
+        } else {
+          return null;
+        }
+        ct.qualifiers = 0;
       }
       if (ct.ptr_depth < fstars) return null;
       ct.ptr_depth -= fstars;

@@ -1313,14 +1313,36 @@ Node* parse_ident_primary(Token* tok) {
 Node* parse_postfix(Node* node) {
   for (;;) {
     if (consume("[")) {
+      if (consume("]")) {
+        Node* sl_call = try_lower_struct_op("opSlice", null, node);
+        if (sl_call) {
+          node = sl_call;
+        } else {
+          Type sl_t;
+          if (infer_expr_type(node, &sl_t) && sl_t.array_dims > 0) {
+            Node* slice = new_node(NodeKind.NK_slice);
+            slice.lhs = node;
+            slice.rhs = new_node_num(0);
+            slice.cond = new_node_num(sl_t.array_sizes[sl_t.array_dims - 1]);
+            node = slice;
+          }
+        }
+        continue;
+      }
       Node* start_expr = expr();
       if (consume("..")) {
-        Node* slice = new_node(NodeKind.NK_slice);
-        slice.lhs = node;
-        slice.rhs = start_expr;
-        slice.cond = expr();
+        Node* end_expr = expr();
         expect("]");
-        node = slice;
+        Node* sl_call = try_lower_struct_op("opSlice", null, node, start_expr, end_expr);
+        if (sl_call) {
+          node = sl_call;
+        } else {
+          Node* slice = new_node(NodeKind.NK_slice);
+          slice.lhs = node;
+          slice.rhs = start_expr;
+          slice.cond = end_expr;
+          node = slice;
+        }
       } else {
         expect("]");
         Type idx_base_t;
@@ -1700,7 +1722,11 @@ Node* primary() {
     expect(")");
   } else if (consume("true")) {
     node = new_node_num(1);
-  } else if (consume("false") || consume("null")) {
+    init_plain_type(&node.type, "bool");
+  } else if (consume("false")) {
+    node = new_node_num(0);
+    init_plain_type(&node.type, "bool");
+  } else if (consume("null")) {
     node = new_node_num(0);
   } else if (is_token("this")) {
     Token* this_tok = token;
@@ -2191,6 +2217,7 @@ bool is_compound_assign(const(char)* op, NodeKind* out_kind) {
   if (strcmp(op, "^=") == 0) { *out_kind = NodeKind.NK_bitwise_xor; return true; }
   if (strcmp(op, "<<=") == 0) { *out_kind = NodeKind.NK_lshift; return true; }
   if (strcmp(op, ">>=") == 0) { *out_kind = NodeKind.NK_rshift; return true; }
+  if (strcmp(op, "~=") == 0) { *out_kind = NodeKind.NK_cat; return true; }
   return false;
 }
 

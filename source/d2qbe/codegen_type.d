@@ -1246,7 +1246,8 @@ void get_dot_expr_type(Node* node, Type* out_type) {
   get_expr_type(node.lhs, &lt);
   if (lt.is_slice || lt.array_dims > 0) {
     if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) {
-      t.ptr_depth = 1;
+      t.name = "size_t";
+      t.ptr_depth = 0;
       *out_type = t;
       return;
     }

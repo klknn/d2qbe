@@ -10,11 +10,12 @@
  */
 module d2std.sumtype;
 
+import d2std.conv;
 import d2std.typecons;
 
 union SumStorage(Types...) {
   static foreach (i; 0 .. Types.length) {
-    mixin("Types[" ~ _d2std_itoa(i) ~ "] _v" ~ _d2std_itoa(i) ~ ";");
+    mixin("Types[" ~ to!string(i) ~ "] _v" ~ to!string(i) ~ ";");
   }
 }
 
@@ -31,8 +32,8 @@ template match(handlers...) {
     static foreach (i; 0 .. ST._length) {
       if (s._tag == i) {
         static foreach (h; handlers) {
-          static if (__traits(compiles, h(mixin("s._storage._v" ~ _d2std_itoa(i))))) {
-            return h(mixin("s._storage._v" ~ _d2std_itoa(i)));
+          static if (__traits(compiles, h(mixin("s._storage._v" ~ to!string(i))))) {
+            return h(mixin("s._storage._v" ~ to!string(i)));
           }
         }
       }
@@ -46,8 +47,8 @@ template match(handlers...) {
         static foreach (j; 0 .. ST2._length) {
           if (s2._tag == j) {
             static foreach (h; handlers) {
-              static if (__traits(compiles, h(mixin("s1._storage._v" ~ _d2std_itoa(i)), mixin("s2._storage._v" ~ _d2std_itoa(j))))) {
-                return h(mixin("s1._storage._v" ~ _d2std_itoa(i)), mixin("s2._storage._v" ~ _d2std_itoa(j)));
+              static if (__traits(compiles, h(mixin("s1._storage._v" ~ to!string(i)), mixin("s2._storage._v" ~ to!string(j))))) {
+                return h(mixin("s1._storage._v" ~ to!string(i)), mixin("s2._storage._v" ~ to!string(j)));
               }
             }
           }
@@ -67,12 +68,12 @@ struct SumType(Types...) {
   static foreach (i, T; Types) {
     this(T v) {
       _tag = i;
-      mixin("_storage._v" ~ _d2std_itoa(i) ~ " = v;");
+      mixin("_storage._v" ~ to!string(i) ~ " = v;");
     }
 
     void opAssign(T v) {
       _tag = i;
-      mixin("_storage._v" ~ _d2std_itoa(i) ~ " = v;");
+      mixin("_storage._v" ~ to!string(i) ~ " = v;");
     }
   }
 
@@ -207,7 +208,7 @@ template has(T) {
   bool has(ST)(ST s) {
     static foreach (i; 0 .. ST._length) {
       if (s._tag == i) {
-        return is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T);
+        return is(typeof(mixin("s._storage._v" ~ to!string(i))) == T);
       }
     }
     return false;
@@ -227,9 +228,9 @@ unittest {
 template get(T) {
   T get(ST)(ST s) {
     static foreach (i; 0 .. ST._length) {
-      static if (is(typeof(mixin("s._storage._v" ~ _d2std_itoa(i))) == T)) {
+      static if (is(typeof(mixin("s._storage._v" ~ to!string(i))) == T)) {
         if (s._tag == i) {
-          return mixin("s._storage._v" ~ _d2std_itoa(i));
+          return mixin("s._storage._v" ~ to!string(i));
         }
       }
     }

@@ -126,14 +126,17 @@ assert_v2 0 "$(cat test/template_adv_test.d)"
 assert_v2 0 "$(cat test/std_traits_test.d)"
 assert_v2 0 "$(cat test/delegate_test.d)"
 # Run colocated d2std unittests directly via `d2qbe -unittest`
-$D2QBE -unittest source/d2std/sumtype.d > tmp.s
-$QBE $QBE_FLAGS < tmp.s > tmp_qbe.s
-cc -o tmp tmp_qbe.s ext.${OBJ_EXT}
-$RUN_CROSS ./tmp
-if [ "$?" != 0 ]; then
-  echo "d2qbe -unittest source/d2std/sumtype.d failed!"
-  exit 1
-fi
+# (sumtype.d imports conv.d & typecons.d; container.d imports algorithm.d)
+for d2std_mod in source/d2std/sumtype.d source/d2std/container.d; do
+  $D2QBE -unittest "$d2std_mod" > tmp.s
+  $QBE $QBE_FLAGS < tmp.s > tmp_qbe.s
+  cc -o tmp tmp_qbe.s ext.${OBJ_EXT}
+  $RUN_CROSS ./tmp
+  if [ "$?" != 0 ]; then
+    echo "d2qbe -unittest $d2std_mod failed!"
+    exit 1
+  fi
+done
 echo "d2std colocated unittests passed under $D2QBE!"
 assert_v2 0 "$(cat test/unpack_test.d)"
 assert_v2 0 "$(cat test/opapply_test.d)"

@@ -845,6 +845,7 @@ void gen_instruction(Instruction* inst, int fn_ret_type, FILE* f) {
         store_reg(inst.dest, "x9", 'l', f);
       } else {
         fprintf(f, "  leaq -%d(%%rbp), %%rax\n", var_offset);
+        invalidate_cache("%rax");
         store_reg(inst.dest, "%rax", 'l', f);
       }
       return;

@@ -931,6 +931,9 @@ int gen_addr(Node* node) {
   if (node.kind == NodeKind.NK_deref) return gen(node.lhs);
   if (node.kind == NodeKind.NK_index) return gen_addr_index(node);
   if (node.kind == NodeKind.NK_dot) return gen_addr_dot(node);
+  if (node.kind == NodeKind.NK_slice) {
+    return gen(node);
+  }
   if (node.kind == NodeKind.NK_funcall) {
     bool is_mem = false;
     FunctionSymbol* fs = resolve_funcall_symbol(node, false, &is_mem);
@@ -1633,8 +1636,14 @@ int gen_funcall_receiver(Node* node, FunctionSymbol* fs, bool is_member_call) {
     if (p0 && p0.is_ref) {
       return gen_addr(node.lhs.lhs);
     }
-    if (p0 && (p0.is_slice || (p0.ptr_depth == 0 && p0.name != null && find_struct(p0.name) != null))) {
-      if (!p0.is_slice && (node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary)) {
+    if (p0 && p0.is_slice) {
+      if (node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary) {
+        return gen_slice_addr_safe(node.lhs.lhs);
+      }
+      return gen_slice_addr(node.lhs.lhs);
+    }
+    if (p0 && p0.ptr_depth == 0 && p0.name != null && find_struct(p0.name) != null) {
+      if (node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary) {
         return gen_struct_addr_safe(node.lhs.lhs, find_struct(p0.name));
       }
       if (node.lhs.lhs.kind == NodeKind.NK_slice || node.lhs.lhs.kind == NodeKind.NK_funcall || node.lhs.lhs.kind == NodeKind.NK_ternary) {
@@ -1671,6 +1680,31 @@ int emit_str_literal_slice(Node* str_node) {
 }
 
 /// Evaluates a single function call argument, handling `ref`, struct-by-value, and conversions.
+/// Copies a slice rvalue returned by a call/ternary into a caller-owned stack slot so a subsequent call cannot clobber it.
+int gen_slice_addr_safe(Node* arg_node) {
+  int src = gen(arg_node);
+  char at = qbe_address_type();
+  int psz = target_pointer_size();
+  int dst = next_reg();
+  printf("  %%t%d =%c alloc%d %d\n", dst, at, psz, psz * 2);
+  set_reg_type(dst, at);
+  int lval = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", lval, at, at, src);
+  set_reg_type(lval, at);
+  printf("  store%c %%t%d, %%t%d\n", at, lval, dst);
+  int sp = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", sp, at, src, psz);
+  set_reg_type(sp, at);
+  int pval = next_reg();
+  printf("  %%t%d =%c load%c %%t%d\n", pval, at, at, sp);
+  set_reg_type(pval, at);
+  int dp = next_reg();
+  printf("  %%t%d =%c add %%t%d, %d\n", dp, at, dst, psz);
+  set_reg_type(dp, at);
+  printf("  store%c %%t%d, %%t%d\n", at, pval, dp);
+  return dst;
+}
+
 int gen_funcall_arg(Node* arg_node, Type* pt) {
   if (pt) arg_node = unwrap_alias_this(arg_node, pt);
   if (pt && pt.is_ref) {
@@ -1690,6 +1724,9 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
     if (pt.is_slice && arg_node.kind == NodeKind.NK_str_literal) {
       return emit_str_literal_slice(arg_node);
     }
+    if (pt.is_slice && (arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary)) {
+      return gen_slice_addr_safe(arg_node);
+    }
     if (!pt.is_slice && (arg_node.kind == NodeKind.NK_funcall || arg_node.kind == NodeKind.NK_ternary)) {
       return gen_struct_addr_safe(arg_node, find_struct(pt.name));
     }
@@ -1697,6 +1734,13 @@ int gen_funcall_arg(Node* arg_node, Type* pt) {
       return gen(arg_node);
     }
     return gen_addr(arg_node);
+  }
+  if (!pt) {
+    Type arg_t;
+    get_expr_type(arg_node, &arg_t);
+    if (arg_t.is_slice) {
+      return gen_slice_addr(arg_node);
+    }
   }
   return gen(arg_node);
 }
@@ -2374,7 +2418,7 @@ int gen_var_decl(Node* node) {
     get_local_type(node.ident, &dt);
     if (dt.ptr_depth == 0 && dt.array_dims == 0 && !dt.is_slice && dt.name != null) {
       StructType* st = find_struct(dt.name);
-      if (st && struct_has_default_init(st)) {
+      if (st && (!st.is_union || struct_has_default_init(st))) {
         Node lvar_node;
         lvar_node.kind = NodeKind.NK_lvar;
         lvar_node.ident = node.ident;

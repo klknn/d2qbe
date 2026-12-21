@@ -358,6 +358,17 @@ bool infer_expr_type(Node* e, Type* out_t) {
     out_t.qualifiers = 0;
     return true;
   }
+  if (e.kind == NodeKind.NK_slice) {
+    if (!infer_expr_type(e.lhs, out_t)) return false;
+    if (out_t.array_dims > 0) {
+      out_t.array_dims = out_t.array_dims - 1;
+      for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
+    } else if (out_t.ptr_depth > 0 && !out_t.is_slice) {
+      out_t.ptr_depth = out_t.ptr_depth - 1;
+    }
+    out_t.is_slice = true;
+    return true;
+  }
   if (e.kind == NodeKind.NK_dot) return infer_dot_type(e, out_t);
   if (e.kind == NodeKind.NK_funcall) return infer_call_type(e, out_t);
   if (e.kind == NodeKind.NK_ternary) {

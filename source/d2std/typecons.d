@@ -9,11 +9,6 @@
  */
 module d2std.typecons;
 
-string _d2std_itoa(int n) {
-  if (n < 10) return "0123456789"[n .. n + 1];
-  return _d2std_itoa(n / 10) ~ "0123456789"[n % 10 .. n % 10 + 1];
-}
-
 template isTuple(T) {
   enum bool isTuple = is(T == struct) && __traits(hasMember, T, "_is_tuple");
 }

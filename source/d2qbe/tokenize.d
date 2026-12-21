@@ -346,7 +346,8 @@ Token* tokenize(char* p) {
       startswith(p, "+=") || startswith(p, "-=") ||
       startswith(p, "*=") || startswith(p, "/=") ||
       startswith(p, "%=") || startswith(p, "&=") ||
-      startswith(p, "|=") || startswith(p, "^=")) {
+      startswith(p, "|=") || startswith(p, "^=") ||
+      startswith(p, "~=")) {
       int len = 2;
       if (startswith(p, "...")) {
         len = 3;
