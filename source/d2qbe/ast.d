@@ -8,6 +8,7 @@ module d2qbe.ast;
 import d2qbe.tokenize;
 import d2qbe.c_declarations;
 import d2qbe.config;
+import d2std.container;
 
 extern (C) void* get_stderr();
 
@@ -172,15 +173,6 @@ T* find_by_token(T)(T* arr, int count, const(Token)* ident, bool reverse = false
     }
   }
   return null;
-}
-
-/// Checks if a C-string is present in a string-pointer array.
-bool contains_str(const(char)** arr, int count, const(char)* s) {
-  if (!s) return false;
-  for (int i = 0; i < count; i++) {
-    if (arr[i] && strcmp(arr[i], s) == 0) return true;
-  }
-  return false;
 }
 
 /// Registers a named enum type and its underlying base type (default `int`).
@@ -426,20 +418,18 @@ struct TemplateSymbol {
 TemplateSymbol[MAX_TEMPLATES] registered_templates;
 int registered_templates_count = 0;
 
-const(char)*[512] instantiated_templates;
-int instantiated_templates_count = 0;
+HashMap!(const(char)[], bool) instantiated_templates_map;
 
 /// Returns true if a template with mangled name `name` has already been instantiated.
 bool is_template_instantiated(const(char)* name) {
-  return contains_str(&instantiated_templates[0], instantiated_templates_count, name);
+  if (!name) return false;
+  return instantiated_templates_map.contains(name[0 .. strlen(name)]);
 }
 
 /// Marks a mangled template instantiation name as already instantiated.
 void mark_template_instantiated(const(char)* name) {
-  if (is_template_instantiated(name)) return;
-  if (instantiated_templates_count < 512) {
-    instantiated_templates[instantiated_templates_count++] = name;
-  }
+  if (!name) return;
+  instantiated_templates_map[name[0 .. strlen(name)]] = true;
 }
 
 struct TypeAlias {
@@ -449,8 +439,7 @@ struct TypeAlias {
 TypeAlias[MAX_ALIASES] registered_aliases;
 int registered_aliases_count = 0;
 
-const(char)*[MAX_MODULES] parsed_modules;
-int parsed_modules_count = 0;
+HashMap!(const(char)[], bool) parsed_modules_map;
 
 /// Reads an entire source file into a null-terminated heap buffer.
 char* read_file_to_string(const(char)* path) {
@@ -468,14 +457,14 @@ char* read_file_to_string(const(char)* path) {
 
 /// Returns true if `mod_name` has already been parsed during this compilation.
 bool has_parsed_module(const(char)* mod_name) {
-  return contains_str(&parsed_modules[0], parsed_modules_count, mod_name);
+  if (!mod_name) return false;
+  return parsed_modules_map.contains(mod_name[0 .. strlen(mod_name)]);
 }
 
 /// Marks `mod_name` as parsed to prevent duplicate module imports.
 void register_parsed_module(const(char)* mod_name) {
-  if (has_parsed_module(mod_name)) return;
-  assert(parsed_modules_count < MAX_MODULES, "parsed_modules overflow");
-  parsed_modules[parsed_modules_count++] = mod_name;
+  if (!mod_name) return;
+  parsed_modules_map[mod_name[0 .. strlen(mod_name)]] = true;
 }
 
 /// Resolves a dotted D module name (e.g. `d2qbe.ast`) to a filesystem `.d` path.
@@ -1013,11 +1002,11 @@ void reset_ast_state() {
   parse_globals_count = 0;
   registered_functions_count = 0;
   registered_templates_count = 0;
-  instantiated_templates_count = 0;
+  instantiated_templates_map.clear();
   registered_aliases_count = 0;
   registered_fn_types_count = 0;
   constants_count = 0;
-  parsed_modules_count = 0;
+  parsed_modules_map.clear();
   active_with_enums_count = 0;
   active_with_structs_count = 0;
   code_count = 0;

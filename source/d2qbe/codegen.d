@@ -12,6 +12,7 @@ import d2qbe.codegen_type;
 import d2qbe.config;
 import d2qbe.parse;
 import d2qbe.tokenize;
+import d2std.algorithm;
 
 
 Node*[MAX_ACTIVE_RAII] active_raii_stack;
@@ -1421,7 +1422,7 @@ void flush_deferred_lambdas() {
       int sz = get_type_size(&locals[i].type);
       int al = get_type_alignment(&locals[i].type);
       if (locals[i].type.is_ref) { sz = psz; al = psz; }
-      if (al < 4) al = 4;
+      al = max(al, 4);
       printf("  %%%s_addr =%c alloc%d %d\n", locals[i].name, at, al, sz);
     }
 
@@ -1848,7 +1849,7 @@ int gen_funcall_impl(Node* node, bool deref_ref_ret) {
   if (node.type.name != null) {
     int size = get_type_size(&node.type);
     int alignment = get_type_alignment(&node.type);
-    if (alignment < 4) alignment = 4;
+    alignment = max(alignment, 4);
     struct_addr = next_reg();
     printf("  %%t%d =%c alloc%d %d\n", struct_addr, qbe_address_type(), alignment, size);
     set_reg_type(struct_addr, qbe_address_type());

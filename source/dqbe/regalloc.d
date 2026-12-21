@@ -5,6 +5,7 @@ import core.stdc.stdlib;
 import core.stdc.string;
 
 import dqbe.parse;
+import d2std.algorithm;
 import dqbe.tokenize;
 import dqbe.codegen;
 
@@ -596,9 +597,7 @@ void linear_scan_reg_alloc(FunctionDef* fn) {
   for (int i = 0; i < sorted_count; i++) {
     for (int j = i + 1; j < sorted_count; j++) {
       if (temps[sorted_temps[i]].start_point > temps[sorted_temps[j]].start_point) {
-        int tmp = sorted_temps[i];
-        sorted_temps[i] = sorted_temps[j];
-        sorted_temps[j] = tmp;
+        swap(sorted_temps[i], sorted_temps[j]);
       }
     }
   }

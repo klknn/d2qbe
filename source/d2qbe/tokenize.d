@@ -6,6 +6,7 @@
 module d2qbe.tokenize;
 
 import d2qbe.c_declarations;
+import d2std.algorithm;
 
 extern (C) void* get_stderr();
 
@@ -238,7 +239,7 @@ Token* new_token(TokenKind kind, Token* cur, char* str, int len) {
  * Helper function to check if string `a` starts with string `b`.
  */
 bool startswith(const char* a, const char* b) {
-  return strlen(a) >= strlen(b) && memcmp(a, b, strlen(b)) == 0;
+  return startsWith(a[0 .. strlen(a)], b[0 .. strlen(b)]);
 }
 
 /**

@@ -4488,6 +4488,7 @@ void parse_top_level() {
         gvar.lhs = expr();
       }
       expect(";");
+      register_parse_global(dup_tok_str(ident), &t);
       add_to_code(gvar);
     }
   } else {
@@ -4605,7 +4606,7 @@ unittest {
   fclose(tmp_f);
   
   registered_functions_count = 0;
-  parsed_modules_count = 0;
+  parsed_modules_map.clear();
   user_input = cast(char*) "import test_import_module;";
   token = tokenize(user_input);
   program();
