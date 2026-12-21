@@ -232,7 +232,7 @@ bool infer_dot_type(Node* e, Type* out_t) {
   }
   if (tok_eq(e.ident, "ptr") && (base.is_slice || base.array_dims > 0)) {
     *out_t = base;
-    int pq = (base.qualifiers | base.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE);
+    int pq = (base.qualifiers | base.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
     out_t.is_slice = false;
     out_t.array_dims = 0;
     out_t.ptr_depth = out_t.ptr_depth + 1;
@@ -245,8 +245,8 @@ bool infer_dot_type(Node* e, Type* out_t) {
   Member* m = find_member(st, e.ident);
   if (m) {
     *out_t = m.type;
-    int base_q = base.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
-    if (base.ptr_depth > 0) base_q |= base.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    int base_q = base.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+    if (base.ptr_depth > 0) base_q |= base.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
     if (base_q != 0) {
       out_t.qualifiers |= base_q;
       if (out_t.ptr_depth > 0 || out_t.is_slice || out_t.array_dims > 0) {
@@ -289,6 +289,28 @@ Node* find_first_return_traits(Node* n) {
   return find_first_return_traits(n.else_);
 }
 
+/// Substitutes `QUAL_INOUT` in `t` with the resolved call-site qualifier `eff_q`.
+void substitute_inout_qual(Type* t, int eff_q) {
+  if ((t.qualifiers & QUAL_INOUT) != 0) {
+    t.qualifiers = (t.qualifiers & ~QUAL_INOUT) | eff_q;
+  }
+  if ((t.elem_qualifiers & QUAL_INOUT) != 0) {
+    t.elem_qualifiers = (t.elem_qualifiers & ~QUAL_INOUT) | eff_q;
+  }
+}
+
+/// Extracts the effective mutability qualifier (`QUAL_CONST`, `QUAL_IMMUTABLE`, `QUAL_INOUT`, or 0) from `t`.
+int extract_inout_source_qual(Type* t) {
+  int q = t.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+  if (t.ptr_depth > 0 || t.is_slice || t.array_dims > 0) {
+    q |= t.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+  }
+  if ((q & QUAL_CONST) != 0) return QUAL_CONST;
+  if ((q & QUAL_IMMUTABLE) != 0) return QUAL_IMMUTABLE;
+  if ((q & QUAL_INOUT) != 0) return QUAL_INOUT;
+  return 0;
+}
+
 /// Infers the return type of a function, lambda, or method call expression node.
 bool infer_call_type(Node* e, Type* out_t) {
   if (e.type.name != null) { *out_t = e.type; return true; }
@@ -323,6 +345,9 @@ bool infer_call_type(Node* e, Type* out_t) {
   if (e.lhs && e.lhs.kind == NodeKind.NK_dot) {
     Type base;
     if (infer_expr_type(e.lhs.lhs, &base) && find_method_return_type(base.name, e.lhs.ident, out_t)) {
+      if (((out_t.qualifiers | out_t.elem_qualifiers) & QUAL_INOUT) != 0) {
+        substitute_inout_qual(out_t, extract_inout_source_qual(&base));
+      }
       return true;
     }
   }
@@ -331,6 +356,22 @@ bool infer_call_type(Node* e, Type* out_t) {
   FunctionSymbol* fs = find_fn_symbol_by_name(fn_name);
   if (!fs) return false;
   *out_t = fs.return_type;
+  if (((out_t.qualifiers | out_t.elem_qualifiers) & QUAL_INOUT) != 0) {
+    int eff_q = 0;
+    int idx = 0;
+    for (NodeList* a = &e.args; a && a.value && idx < fs.num_params; a = a.next) {
+      if (((fs.params_types[idx].qualifiers | fs.params_types[idx].elem_qualifiers) & QUAL_INOUT) != 0) {
+        Type at;
+        if (infer_expr_type(a.value, &at)) {
+          int aq = extract_inout_source_qual(&at);
+          if (aq == QUAL_CONST) eff_q = QUAL_CONST;
+          else if (aq != 0 && eff_q == 0) eff_q = aq;
+        }
+      }
+      idx++;
+    }
+    substitute_inout_qual(out_t, eff_q);
+  }
   return true;
 }
 
@@ -365,8 +406,8 @@ bool infer_expr_type(Node* e, Type* out_t) {
   }
   if (e.kind == NodeKind.NK_deref || e.kind == NodeKind.NK_index) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
-    int head_q = out_t.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
-    int tail_q = out_t.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE);
+    int head_q = out_t.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+    int tail_q = out_t.elem_qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
     if (out_t.array_dims > 0) {
       out_t.array_dims = out_t.array_dims - 1;
       for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
@@ -386,7 +427,7 @@ bool infer_expr_type(Node* e, Type* out_t) {
   }
   if (e.kind == NodeKind.NK_slice) {
     if (!infer_expr_type(e.lhs, out_t)) return false;
-    int prop_q = (out_t.qualifiers | out_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE);
+    int prop_q = (out_t.qualifiers | out_t.elem_qualifiers) & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
     if (out_t.array_dims > 0) {
       out_t.array_dims = out_t.array_dims - 1;
       for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];

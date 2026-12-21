@@ -53,17 +53,17 @@ struct Array(T) {
     _len = 0;
   }
 
-  ref T front() {
+  ref inout(T) front() inout {
     assert(_len > 0);
     return _ptr[0];
   }
 
-  ref T back() {
+  ref inout(T) back() inout {
     assert(_len > 0);
     return _ptr[_len - 1];
   }
 
-  ref T opIndex(size_t i) {
+  ref inout(T) opIndex(size_t i) inout {
     assert(i < _len);
     return _ptr[i];
   }
@@ -77,11 +77,11 @@ struct Array(T) {
     return _len;
   }
 
-  T[] opSlice() {
+  inout(T)[] opSlice() inout {
     return _ptr[0 .. _len];
   }
 
-  T[] opSlice(size_t lo, size_t hi) {
+  inout(T)[] opSlice(size_t lo, size_t hi) inout {
     assert(lo <= hi && hi <= _len);
     return _ptr[lo .. hi];
   }
@@ -222,31 +222,25 @@ struct HashMap(K, V) {
     this.insert(key, val);
   }
 
-  long _findSlot(K key) const {
-    if (_cap == 0) return -1;
+  inout(V)* ptr(K key) inout {
+    if (_cap == 0) return null;
     size_t mask = _cap - 1;
     size_t idx = _hm_hash(key) & mask;
     for (;;) {
       ubyte st = _entries[idx].state;
-      if (st == 0) return -1;
-      if (st == 1 && _entries[idx].key == key) return cast(long) idx;
+      if (st == 0) return null;
+      if (st == 1 && _entries[idx].key == key) return &_entries[idx].val;
       idx = (idx + 1) & mask;
     }
   }
 
-  V* ptr(K key) {
-    long slot = this._findSlot(key);
-    if (slot < 0) return null;
-    return &_entries[cast(size_t) slot].val;
-  }
-
   bool contains(K key) const {
-    return this._findSlot(key) >= 0;
+    return this.ptr(key) != null;
   }
 
   V get(K key, V defaultVal) const {
-    long slot = this._findSlot(key);
-    if (slot >= 0) return _entries[cast(size_t) slot].val;
+    const(V)* p = this.ptr(key);
+    if (p != null) return *p;
     return defaultVal;
   }
 

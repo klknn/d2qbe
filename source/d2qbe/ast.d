@@ -520,6 +520,7 @@ struct FunctionSymbol {
   bool is_pure;
   bool is_nogc;
   bool is_const;
+  bool is_inout;
   int num_params;
   int min_params;
   Type return_type;

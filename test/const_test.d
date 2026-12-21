@@ -1,11 +1,16 @@
 struct Counter {
   int val;
   int get() const { return val; }
+  ref inout(int) peek() inout { return val; }
   void inc() { val = val + 1; }
 }
 
+inout(int)* id_ptr(inout(int)* p) {
+  return p;
+}
+
 int read_const_counter(const(Counter)* c) {
-  return c.get();
+  return c.get() + c.peek();
 }
 
 int main() {
@@ -29,13 +34,20 @@ int main() {
   s = s[1 .. $];
   assert(s == "ello");
 
-  // const struct & const method calls
+  // const struct, const method, and inout method calls
   Counter c;
   c.val = 7;
   c.inc();
-  assert(read_const_counter(&c) == 8);
+  assert(read_const_counter(&c) == 16);
+  c.peek() = 20;
+  assert(c.get() == 20);
+  int* mp = id_ptr(&nums[0]);
+  *mp = 99;
+  assert(nums[0] == 99);
+  const(int)* cp = id_ptr(p);
+  assert(*cp == 20);
 
-  // Compile-time const immutability checks via __traits(compiles, ...)
+  // Compile-time const & inout immutability checks via __traits(compiles, ...)
   static assert(!__traits(compiles, { const int a = 1; a = 2; }));
   static assert(!__traits(compiles, { const int a = 1; a += 1; }));
   static assert(!__traits(compiles, { const int a = 1; a++; }));
@@ -44,6 +56,9 @@ int main() {
   static assert(!__traits(compiles, { const(int)[] sl; sl[0] = 5; }));
   static assert(!__traits(compiles, { const Counter cc; cc.val = 1; }));
   static assert(!__traits(compiles, { const Counter cc; cc.inc(); }));
+  static assert(!__traits(compiles, { const Counter cc; cc.peek() = 1; }));
+  static assert(!__traits(compiles, { const(int)* q; *id_ptr(q) = 5; }));
   static assert(__traits(compiles, { const Counter cc; int v = cc.get(); }));
+  static assert(__traits(compiles, { const Counter cc; int v = cc.peek(); }));
   return 0;
 }
