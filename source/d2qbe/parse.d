@@ -1318,6 +1318,10 @@ Node* parse_ident_primary(Token* tok) {
 
 /// Checks that `lhs` is not `const`, `immutable`, or `inout` before mutating it (`=`, `+=`, `++`, `--`).
 void check_mutable_lvalue(Node* lhs) {
+  if (lhs && lhs.kind == NodeKind.NK_funcall && !is_lvalue_expr(lhs)) {
+    if (in_compiles_check) { compiles_check_failed = true; return; }
+    error_at(token ? token.str : user_input, "cannot modify rvalue expression");
+  }
   Type lt;
   if (infer_expr_type(lhs, &lt) && (lt.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT)) != 0) {
     if (in_compiles_check) { compiles_check_failed = true; return; }
@@ -1673,6 +1677,30 @@ Node* parse_postfix(Node* node) {
               ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
               node = ucall;
               continue;
+            }
+          }
+        } else {
+          Type recv_t;
+          bool has_direct = false;
+          if (infer_expr_type(node, &recv_t) && recv_t.ptr_depth == 0 && !recv_t.is_slice &&
+              recv_t.array_dims == 0 && recv_t.name != null && find_struct(recv_t.name) != null) {
+            StructType* st = find_struct(recv_t.name);
+            if (find_member(st, mem_tok) != null || struct_has_member_name(recv_t.name, mem_tok.str, mem_tok.len)) {
+              has_direct = true;
+            }
+          }
+          if (!has_direct && !tok_eq(mem_tok, "length") && !tok_eq(mem_tok, "ptr") &&
+              !tok_eq(mem_tok, "sizeof") && !tok_eq(mem_tok, "alignof") && !tok_eq(mem_tok, "init")) {
+            char* ukey = dup_tok_str(mem_tok);
+            if (find_template(ukey) != null) {
+              Node* ucall = new_node(NodeKind.NK_funcall);
+              push_back(&ucall.args, node);
+              char* final_m = try_instantiate_ifti(ukey, ucall, null, 0);
+              if (final_m) {
+                ucall.ident = make_synth_token(TokenKind.TK_identifier, final_m);
+                node = ucall;
+                continue;
+              }
             }
           }
         }
@@ -4395,21 +4423,23 @@ void parse_top_level() {
     }
   }
   if (consume("unittest")) {
+    if (!enable_unittest) {
+      skip_statement();
+      return;
+    }
     reset_parse_locals();
     Node* body_node = stmt();
-    if (enable_unittest) {
-      char* uname = cast(char*) calloc(1, 32);
-      snprintf(uname, 32, "__unittest_%d", unittest_count++);
-      Node* fn = new_node(NodeKind.NK_defun);
-      fn.ident = make_synth_token(TokenKind.TK_identifier, uname);
-      fn.mangled_name = uname;
-      fn.return_type.name = "void";
-      fn.val = 0;
-      fn.then = body_node;
-      fn.is_extern_c = true;
-      register_function(uname, uname, true, false, false, 0, &fn.return_type, null);
-      add_to_code(fn);
-    }
+    char* uname = cast(char*) calloc(1, 32);
+    snprintf(uname, 32, "__unittest_%d", unittest_count++);
+    Node* fn = new_node(NodeKind.NK_defun);
+    fn.ident = make_synth_token(TokenKind.TK_identifier, uname);
+    fn.mangled_name = uname;
+    fn.return_type.name = "void";
+    fn.val = 0;
+    fn.then = body_node;
+    fn.is_extern_c = true;
+    register_function(uname, uname, true, false, false, 0, &fn.return_type, null);
+    add_to_code(fn);
     return;
   }
   if (is_token("struct")) {

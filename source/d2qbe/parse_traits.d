@@ -311,6 +311,27 @@ int extract_inout_source_qual(Type* t) {
   return 0;
 }
 
+/// Returns true if `e` denotes an addressable lvalue (variable, deref, index, field, or `ref`-returning call).
+bool is_lvalue_expr(Node* e) {
+  if (!e) return false;
+  if (e.kind == NodeKind.NK_lvar || e.kind == NodeKind.NK_deref || e.kind == NodeKind.NK_index) return true;
+  if (e.kind == NodeKind.NK_dot) {
+    Type base;
+    if (infer_expr_type(e.lhs, &base) && base.name != null && find_struct(base.name) != null) {
+      if (find_member(find_struct(base.name), e.ident) != null) return true;
+      Type mt;
+      if (find_method_return_type(base.name, e.ident, &mt)) return mt.is_ref;
+    }
+    return true;
+  }
+  if (e.kind == NodeKind.NK_funcall) {
+    Type rt;
+    if (infer_call_type(e, &rt)) return rt.is_ref;
+    return false;
+  }
+  return false;
+}
+
 /// Infers the return type of a function, lambda, or method call expression node.
 bool infer_call_type(Node* e, Type* out_t) {
   if (e.type.name != null) { *out_t = e.type; return true; }
@@ -355,6 +376,21 @@ bool infer_call_type(Node* e, Type* out_t) {
   char* fn_name = dup_tok_str(e.ident);
   FunctionSymbol* fs = find_fn_symbol_by_name(fn_name);
   if (!fs) return false;
+  if (in_compiles_check) {
+    int ridx = 0;
+    for (NodeList* a = &e.args; a && a.value && ridx < fs.num_params; a = a.next) {
+      if (fs.params_types[ridx].is_ref) {
+        if (!is_lvalue_expr(a.value)) return false;
+        Type at;
+        if (infer_expr_type(a.value, &at)) {
+          int aq = at.qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+          int pq = fs.params_types[ridx].qualifiers & (QUAL_CONST | QUAL_IMMUTABLE | QUAL_INOUT);
+          if (aq != 0 && pq == 0) return false;
+        }
+      }
+      ridx++;
+    }
+  }
   *out_t = fs.return_type;
   if (((out_t.qualifiers | out_t.elem_qualifiers) & QUAL_INOUT) != 0) {
     int eff_q = 0;
@@ -386,7 +422,7 @@ bool infer_expr_type(Node* e, Type* out_t) {
   if (e.kind == NodeKind.NK_float_num) { init_plain_type(out_t, "double"); return true; }
   if (e.kind == NodeKind.NK_str_literal) {
     init_plain_type(out_t, "char");
-    out_t.ptr_depth = 1;
+    out_t.is_slice = true;
     out_t.elem_qualifiers = QUAL_IMMUTABLE;
     return true;
   }
@@ -419,6 +455,7 @@ bool infer_expr_type(Node* e, Type* out_t) {
   }
   if (e.kind == NodeKind.NK_cast_) { *out_t = e.type; return true; }
   if (e.kind == NodeKind.NK_addr) {
+    if (in_compiles_check && !is_lvalue_expr(e.lhs)) return false;
     if (!infer_expr_type(e.lhs, out_t)) return false;
     out_t.ptr_depth = out_t.ptr_depth + 1;
     out_t.elem_qualifiers = out_t.qualifiers | out_t.elem_qualifiers;
@@ -436,6 +473,8 @@ bool infer_expr_type(Node* e, Type* out_t) {
       out_t.is_slice = false;
     } else if (out_t.ptr_depth > 0) {
       out_t.ptr_depth = out_t.ptr_depth - 1;
+    } else {
+      return false;
     }
     if (out_t.ptr_depth == 0 && !out_t.is_slice && out_t.array_dims == 0) {
       out_t.qualifiers = head_q | tail_q;
@@ -454,6 +493,8 @@ bool infer_expr_type(Node* e, Type* out_t) {
       for (int i = 0; i < out_t.array_dims; i++) out_t.array_sizes[i] = out_t.array_sizes[i + 1];
     } else if (out_t.ptr_depth > 0 && !out_t.is_slice) {
       out_t.ptr_depth = out_t.ptr_depth - 1;
+    } else if (!out_t.is_slice) {
+      return false;
     }
     out_t.is_slice = true;
     out_t.qualifiers = 0;
@@ -489,6 +530,22 @@ bool infer_expr_type(Node* e, Type* out_t) {
 
 /// Checks a single statement inside a `__traits(compiles, { ... })` block.
 bool eval_compiles_block_stmt() {
+  if (consume("enum")) {
+    if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
+      Type et;
+      parse_type(&et);
+    }
+    Token* id = consume_ident();
+    if (!id || !consume("=")) return false;
+    if (token.kind == TokenKind.TK_identifier && token.next && token.next.text() == ".") {
+      char* sname = dup_tok_str(token);
+      if (find_struct(sname) == null) return false;
+      Node* init_e = expr();
+      if (!init_e || init_e.kind != NodeKind.NK_num) return false;
+      return consume(";");
+    }
+    return false;
+  }
   if (is_type_start(token) || is_type_qualifier(token.str, token.len)) {
     Type vt;
     parse_type(&vt);
@@ -515,6 +572,7 @@ bool eval_compiles_block_stmt() {
   Node* e = expr();
   if (!e) return false;
   if (e.kind == NodeKind.NK_assign) {
+    if (!is_lvalue_expr(e.lhs)) return false;
     Type lt;
     Type rt;
     if (!infer_expr_type(e.lhs, &lt) || !infer_expr_type(e.rhs, &rt)) return false;

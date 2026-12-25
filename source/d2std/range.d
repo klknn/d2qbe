@@ -1,9 +1,12 @@
 /**
  * Minimal `-betterC` `std.range`-compatible library for d2qbe:
- *   - Slice range primitives: `empty`, `front`, `popFront`, `back`, `popBack`
- *   - Range traits: `isInputRange`, `isBidirectionalRange`, `hasLength`, `ElementType`
- *   - Lazy zero-allocation ranges: `iota`, `repeat`, `take`, `drop`, `retro`,
- *     `stride`, `chain`, `zip`, `enumerate`
+ *   - Reuses Phobos slice primitives & range traits from `d2std.algorithm`:
+ *     `empty`, `front`, `popFront`, `back`, `popBack`, `save`,
+ *     `isInputRange`, `isForwardRange`, `isBidirectionalRange`, `isRandomAccessRange`,
+ *     `isInfinite`, `hasLength`, `hasSlicing`, `hasSwappableElements`,
+ *     `hasAssignableElements`, `hasLvalueElements`, `ElementType`
+ *   - Lazy zero-allocation ranges with template constraints & capability propagation:
+ *     `iota`, `repeat`, `take`, `drop`, `retro`, `stride`, `chain`, `zip`, `enumerate`
  *
  * Compatible with both `d2qbe` and `ldc2 -betterC -Isource`.
  */
@@ -12,41 +15,23 @@ module d2std.range;
 import d2std.typecons;
 import d2std.algorithm;
 
-// Phobos std.range.primitives: slice range operations (re-exported via d2std.algorithm)
+// Phobos std.range.primitives: slice range operations
 unittest {
   int[4] buf;
   buf[0] = 10; buf[1] = 20; buf[2] = 30; buf[3] = 40;
   int[] s = buf[];
-  assert(!s.empty());
+  assert(!s.empty);
   assert(s.front() == 10 && s.back() == 40);
+  int[] saved = s.save();
   s.popFront();
   assert(s.front() == 20 && s.length == 3);
+  assert(saved.front() == 10 && saved.length == 4);
   s.popBack();
   assert(s.back() == 30 && s.length == 2);
   s.popFront();
   s.popFront();
-  assert(s.empty());
+  assert(s.empty);
 }
-
-// --- Range trait templates ---
-
-enum bool isInputRange(R) = __traits(compiles, {
-  R r;
-  bool e = r.empty();
-  auto f = r.front();
-  r.popFront();
-});
-
-enum bool isBidirectionalRange(R) = isInputRange!R && __traits(compiles, {
-  R r;
-  auto b = r.back();
-  r.popBack();
-});
-
-enum bool hasLength(R) = __traits(compiles, {
-  R r;
-  size_t n = r.length();
-});
 
 // --- iota ---
 
@@ -87,6 +72,10 @@ struct IotaResult(T) {
     _end = _cur + cast(T)(n - 1) * _step;
   }
 
+  IotaResult!T save() const {
+    return this;
+  }
+
   size_t length() const {
     if (this.empty()) return 0;
     if (_step > 0) {
@@ -104,6 +93,13 @@ struct IotaResult(T) {
   size_t opDollar() const {
     return this.length();
   }
+
+  IotaResult!T opSlice(size_t a, size_t b) const {
+    assert(a <= b && b <= this.length());
+    T newBegin = _cur + cast(T) a * _step;
+    T newEnd = _cur + cast(T) b * _step;
+    return IotaResult!T(newBegin, newEnd, _step);
+  }
 }
 
 IotaResult!T iota(T)(T end) {
@@ -119,20 +115,29 @@ IotaResult!T iota(T)(T begin, T end, T step) {
   return IotaResult!T(begin, end, step);
 }
 
-// Phobos std.range.iota: 1-, 2-, 3-arg forms, foreach, indexing, traits
+// Phobos std.range.iota: 1-, 2-, 3-arg forms, slicing, foreach, full range traits
 unittest {
   static assert(isInputRange!(IotaResult!int));
+  static assert(isForwardRange!(IotaResult!int));
   static assert(isBidirectionalRange!(IotaResult!int));
+  static assert(isRandomAccessRange!(IotaResult!int));
+  static assert(!isInfinite!(IotaResult!int));
   static assert(hasLength!(IotaResult!int));
+  static assert(hasSlicing!(IotaResult!int));
+  static assert(!hasSwappableElements!(IotaResult!int));
+  static assert(is(ElementType!(IotaResult!int) == int));
 
   int sum1 = 0;
   foreach (x; iota(5)) sum1 = sum1 + x;
   assert(sum1 == 10);
 
   auto r = iota(2, 10, 3);
-  assert(r.length() == 3);
+  assert(r.length == 3);
   assert(r[0] == 2 && r[1] == 5 && r[$ - 1] == 8);
   assert(r.front() == 2 && r.back() == 8);
+
+  auto sub = iota(10)[3 .. 7];
+  assert(sub.length == 4 && sub.front() == 3 && sub.back() == 6);
 
   int sumRev = 0;
   foreach_reverse (x; iota(1, 5)) sumRev = sumRev * 10 + x;
@@ -146,9 +151,11 @@ struct RepeatResult(T) {
 
   this(T val) { _val = val; }
 
-  bool empty() const { return false; }
+  enum bool empty = false;
   T front() const { return _val; }
   void popFront() {}
+  RepeatResult!T save() const { return this; }
+  T opIndex(size_t i) const { return _val; }
 }
 
 RepeatResult!T repeat(T)(T val) {
@@ -165,7 +172,7 @@ struct TakeResult(R) {
   }
 
   bool empty() const {
-    return _rem == 0 || _src.empty();
+    return _rem == 0 || _src.empty;
   }
 
   auto front() {
@@ -178,28 +185,63 @@ struct TakeResult(R) {
     _src.popFront();
     _rem = _rem - 1;
   }
+
+  static if (isForwardRange!R) {
+    TakeResult!R save() {
+      return TakeResult!R(_src.save(), _rem);
+    }
+  }
+
+  static if (hasLength!R) {
+    size_t length() const {
+      size_t sl = _src.length;
+      return _rem < sl ? _rem : sl;
+    }
+  } else static if (isInfinite!R) {
+    size_t length() const {
+      return _rem;
+    }
+  }
+
+  static if (isRandomAccessRange!R) {
+    auto opIndex(size_t i) {
+      assert(i < _rem);
+      return _src[i];
+    }
+  }
 }
 
-TakeResult!R take(R)(R r, size_t n) {
+TakeResult!R take(R)(R r, size_t n) if (isInputRange!R) {
   return TakeResult!R(r, n);
 }
 
-R drop(R)(R r, size_t n) {
+R drop(R)(R r, size_t n) if (isInputRange!R) {
   foreach (_; 0 .. n) {
-    if (r.empty()) break;
+    if (r.empty) break;
     r.popFront();
   }
   return r;
 }
 
-// Phobos std.range: repeat, take, drop
+// Phobos std.range: repeat (infinite), take, drop, capability propagation
 unittest {
+  static assert(isInfinite!(RepeatResult!int));
+  static assert(isRandomAccessRange!(RepeatResult!int));
+  static assert(!hasLength!(RepeatResult!int));
+  static assert(hasLength!(TakeResult!(RepeatResult!int)));
+  static assert(hasLength!(TakeResult!(IotaResult!int)));
+  static assert(isForwardRange!(TakeResult!(IotaResult!int)));
+
+  auto rep4 = repeat(7).take(4);
+  assert(rep4.length == 4 && rep4[2] == 7);
   int total = 0;
-  foreach (x; repeat(7).take(4)) total = total + x;
+  foreach (x; rep4) total = total + x;
   assert(total == 28);
 
+  auto mid = iota(10).drop(3).take(4);
+  assert(mid.length == 4);
   int sum2 = 0;
-  foreach (x; iota(10).drop(3).take(4)) sum2 = sum2 + x;
+  foreach (x; mid) sum2 = sum2 + x;
   assert(sum2 == 3 + 4 + 5 + 6);
 }
 
@@ -210,21 +252,38 @@ struct RetroResult(R) {
 
   this(R src) { _src = src; }
 
-  bool empty() const { return _src.empty(); }
+  bool empty() const { return _src.empty; }
   auto front() { return _src.back(); }
   void popFront() { _src.popBack(); }
   auto back() { return _src.front(); }
   void popBack() { _src.popFront(); }
+
+  static if (isForwardRange!R) {
+    RetroResult!R save() { return RetroResult!R(_src.save()); }
+  }
+  static if (hasLength!R) {
+    size_t length() const { return _src.length; }
+  }
+  static if (isRandomAccessRange!R && hasLength!R) {
+    auto opIndex(size_t i) { return _src[_src.length - 1 - i]; }
+  }
 }
 
-RetroResult!R retro(R)(R r) {
+RetroResult!R retro(R)(R r) if (isBidirectionalRange!R) {
   return RetroResult!R(r);
 }
 
-// Phobos std.range.retro
+// Phobos std.range.retro: bidirectional, random-access propagation, constraint check
 unittest {
+  static assert(isBidirectionalRange!(RetroResult!(IotaResult!int)));
+  static assert(isRandomAccessRange!(RetroResult!(IotaResult!int)));
+  static assert(hasLength!(RetroResult!(IotaResult!int)));
+  static assert(!__traits(compiles, { auto bad = repeat(1).retro(); }));
+
+  auto r = iota(1, 5).retro();
+  assert(r.length == 4 && r[0] == 4 && r[3] == 1);
   int acc = 0;
-  foreach (x; iota(1, 5).retro()) {
+  foreach (x; r) {
     acc = acc * 10 + x;
   }
   assert(acc == 4321);
@@ -242,28 +301,33 @@ struct StrideResult(R) {
     _step = step;
   }
 
-  bool empty() const { return _src.empty(); }
+  bool empty() const { return _src.empty; }
   auto front() { return _src.front(); }
 
   void popFront() {
     foreach (_; 0 .. _step) {
-      if (_src.empty()) break;
+      if (_src.empty) break;
       _src.popFront();
     }
   }
+
+  static if (isForwardRange!R) {
+    StrideResult!R save() { return StrideResult!R(_src.save(), _step); }
+  }
 }
 
-StrideResult!R stride(R)(R r, size_t n) {
+StrideResult!R stride(R)(R r, size_t n) if (isInputRange!R) {
   return StrideResult!R(r, n);
 }
 
 // Phobos std.range.stride
 unittest {
-  int sum = 0;
+  static assert(isForwardRange!(StrideResult!(IotaResult!int)));
+  int s = 0;
   foreach (x; iota(10).stride(3)) {
-    sum = sum + x;
+    s = s + x;
   }
-  assert(sum == 0 + 3 + 6 + 9);
+  assert(s == 0 + 3 + 6 + 9);
 }
 
 // --- chain ---
@@ -278,31 +342,66 @@ struct ChainResult(R1, R2) {
   }
 
   bool empty() const {
-    return _r1.empty() && _r2.empty();
+    return _r1.empty && _r2.empty;
   }
 
   auto front() {
-    if (!_r1.empty()) return _r1.front();
+    if (!_r1.empty) return _r1.front();
     return _r2.front();
   }
 
   void popFront() {
-    if (!_r1.empty()) _r1.popFront();
+    if (!_r1.empty) _r1.popFront();
     else _r2.popFront();
+  }
+
+  static if (isForwardRange!R1 && isForwardRange!R2) {
+    ChainResult!(R1, R2) save() {
+      return ChainResult!(R1, R2)(_r1.save(), _r2.save());
+    }
+  }
+
+  static if (isBidirectionalRange!R1 && isBidirectionalRange!R2) {
+    auto back() {
+      if (!_r2.empty) return _r2.back();
+      return _r1.back();
+    }
+    void popBack() {
+      if (!_r2.empty) _r2.popBack();
+      else _r1.popBack();
+    }
+  }
+
+  static if (hasLength!R1 && hasLength!R2) {
+    size_t length() const {
+      return _r1.length + _r2.length;
+    }
   }
 }
 
-ChainResult!(R1, R2) chain(R1, R2)(R1 a, R2 b) {
+ChainResult!(R1, R2) chain(R1, R2)(R1 a, R2 b) if (isInputRange!R1 && isInputRange!R2) {
   return ChainResult!(R1, R2)(a, b);
 }
 
-// Phobos std.range.chain
+// Phobos std.range.chain (forward + bidirectional + length propagation)
 unittest {
+  alias Ch = ChainResult!(IotaResult!int, IotaResult!int);
+  static assert(isBidirectionalRange!Ch);
+  static assert(hasLength!Ch);
+
+  auto c = chain(iota(1, 4), iota(7, 9));
+  assert(c.length == 5 && c.front() == 1 && c.back() == 8);
   int acc = 0;
-  foreach (x; chain(iota(1, 4), iota(7, 9))) {
+  foreach (x; c) {
     acc = acc * 10 + x;
   }
   assert(acc == 12378);
+
+  int revAcc = 0;
+  foreach (x; chain(iota(1, 4), iota(7, 9)).retro()) {
+    revAcc = revAcc * 10 + x;
+  }
+  assert(revAcc == 87321);
 }
 
 // --- zip & enumerate ---
@@ -317,7 +416,7 @@ struct ZipResult(R1, R2) {
   }
 
   bool empty() const {
-    return _r1.empty() || _r2.empty();
+    return _r1.empty || _r2.empty;
   }
 
   auto front() {
@@ -328,9 +427,23 @@ struct ZipResult(R1, R2) {
     _r1.popFront();
     _r2.popFront();
   }
+
+  static if (isForwardRange!R1 && isForwardRange!R2) {
+    ZipResult!(R1, R2) save() {
+      return ZipResult!(R1, R2)(_r1.save(), _r2.save());
+    }
+  }
+
+  static if (hasLength!R1 && hasLength!R2) {
+    size_t length() const {
+      size_t l1 = _r1.length;
+      size_t l2 = _r2.length;
+      return l1 < l2 ? l1 : l2;
+    }
+  }
 }
 
-ZipResult!(R1, R2) zip(R1, R2)(R1 a, R2 b) {
+ZipResult!(R1, R2) zip(R1, R2)(R1 a, R2 b) if (isInputRange!R1 && isInputRange!R2) {
   return ZipResult!(R1, R2)(a, b);
 }
 
@@ -343,7 +456,7 @@ struct EnumerateResult(R) {
     _idx = start;
   }
 
-  bool empty() const { return _src.empty(); }
+  bool empty() const { return _src.empty; }
 
   auto front() {
     return tuple(_idx, _src.front());
@@ -353,23 +466,37 @@ struct EnumerateResult(R) {
     _src.popFront();
     _idx = _idx + 1;
   }
+
+  static if (isForwardRange!R) {
+    EnumerateResult!R save() {
+      return EnumerateResult!R(_src.save(), _idx);
+    }
+  }
+
+  static if (hasLength!R) {
+    size_t length() const { return _src.length; }
+  }
 }
 
-EnumerateResult!R enumerate(R)(R r, size_t start = 0) {
+EnumerateResult!R enumerate(R)(R r, size_t start = 0) if (isInputRange!R) {
   return EnumerateResult!R(r, start);
 }
 
 // Phobos std.range: zip and enumerate
 unittest {
   int dot = 0;
-  foreach (p; zip(iota(1, 4), iota(10, 13))) {
+  auto z = zip(iota(1, 4), iota(10, 15));
+  assert(z.length == 3);
+  foreach (p; z) {
     dot = dot + p[0] * p[1];
   }
   assert(dot == 1 * 10 + 2 * 11 + 3 * 12);
 
   size_t idxSum = 0;
   int valSum = 0;
-  foreach (e; iota(10, 14).enumerate(1)) {
+  auto en = iota(10, 14).enumerate(1);
+  assert(en.length == 4);
+  foreach (e; en) {
     idxSum = idxSum + e[0];
     valSum = valSum + e[1];
   }
@@ -377,7 +504,7 @@ unittest {
   assert(valSum == 10 + 11 + 12 + 13);
 }
 
-// Phobos lazy pipeline: iota -> filter -> map -> take -> sum / fold
+// Phobos cross-module integration: generic d2std.algorithm over d2std.range lazy pipelines
 unittest {
   // 2^2 + 4^2 + 6^2 = 4 + 16 + 36 = 56
   auto ans = iota(1, 11)
@@ -390,6 +517,24 @@ unittest {
   // fold product: 1 * 2 * 3 * 4 * 5 = 120
   auto fact5 = iota(1, 6).fold!((int a, int b) => a * b)(1);
   assert(fact5 == 120);
+
+  // Generic equal / startsWith / endsWith / find / any / all / count on lazy ranges!
+  int[4] expRev;
+  expRev[0] = 4; expRev[1] = 3; expRev[2] = 2; expRev[3] = 1;
+  assert(equal(iota(1, 5).retro(), expRev[]));
+  assert(startsWith(iota(10), iota(4)));
+  assert(endsWith(iota(10), iota(7, 10)));
+  assert(canFind(iota(1, 10).map!((int x) => x * x), 49));
+  assert(countUntil(iota(1, 10).map!((int x) => x * x), 49) == 6);
+  auto fromSix = find(iota(10), 6);
+  assert(fromSix.front() == 6 && fromSix.length == 4);
+  assert(iota(1, 10).any!((int x) => x == 7));
+  assert(iota(1, 10).all!((int x) => x > 0));
+  assert(iota(1, 11).count!((int x) => (x % 2) == 0) == 5);
+
+  // MapResult bidirectional + random-access propagation
+  auto sq = iota(1, 5).map!((int x) => x * x);
+  assert(sq.length == 4 && sq[2] == 9 && sq.back() == 16);
 
   // Lazy pipeline over a plain slice via range primitives
   int[5] raw;

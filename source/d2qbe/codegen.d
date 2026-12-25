@@ -586,12 +586,12 @@ int gen_struct_eq_by_addrs(int l_addr, int r_addr, StructType* st) {
 /// Evaluates a struct operand to an address, spilling rvalue returns to a caller-stack temp so RHS evaluation cannot clobber it.
 int gen_struct_addr_safe(Node* node, StructType* st) {
   if (node.kind == NodeKind.NK_funcall || node.kind == NodeKind.NK_ternary) {
-    int src = gen(node);
     char at = qbe_address_type();
     int tmp = next_reg();
     int sz = st.size > 0 ? st.size : 4;
     printf("  %%t%d =%c alloc8 %d\n", tmp, at, sz);
     set_reg_type(tmp, at);
+    int src = gen(node);
     copy_struct_members(st.name, tmp, src);
     return tmp;
   }
