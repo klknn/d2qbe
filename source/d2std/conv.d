@@ -8,9 +8,12 @@
  */
 module d2std.conv;
 
-string _conv_uint_to_str()(long n) {
-  if (n < 10) return "0123456789"[cast(int) n .. cast(int) n + 1];
-  return _conv_uint_to_str(n / 10) ~ "0123456789"[cast(int)(n % 10) .. cast(int)(n % 10) + 1];
+nothrow string _conv_uint_to_str(long n) {
+  if (__ctfe) {
+    if (n < 10) return "0123456789"[cast(int) n .. cast(int) n + 1];
+    return _conv_uint_to_str(n / 10) ~ "0123456789"[cast(int)(n % 10) .. cast(int)(n % 10) + 1];
+  }
+  assert(false);
 }
 
 long _conv_parse_long(ref const(char)[] s) @nogc nothrow {
@@ -66,6 +69,7 @@ template to(Target) {
   static assert(to!string(false) == "false");
   assert(to!string(true) == "true");
   assert(to!string(false) == "false");
+  assert(!__ctfe);
 }
 
 // Phobos std.conv: to!int / to!long from string and numeric conversions

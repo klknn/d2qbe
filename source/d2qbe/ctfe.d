@@ -512,6 +512,11 @@ bool ctfe_eval_expr(CtfeFrame* frame, Node* node, CtfeValue* out_val) {
       node.kind == NodeKind.NK_post_inc || node.kind == NodeKind.NK_post_dec) {
     return ctfe_eval_incdec(frame, node, out_val);
   }
+  if (node.kind == NodeKind.NK_lvar && node.ident && node.ident.len == 6 &&
+      strncmp(node.ident.str, "__ctfe", 6) == 0) {
+    ctfe_make_int(1, out_val);
+    return true;
+  }
   if (node.kind == NodeKind.NK_lvar || node.kind == NodeKind.NK_deref || node.kind == NodeKind.NK_index) {
     CtfeLValue lv;
     if (!ctfe_eval_lvalue(frame, node, &lv)) return false;
@@ -1163,5 +1168,18 @@ unittest {
   assert(ctfe_try_eval(expr(), &res) && res == 42);
   user_input = cast(char*) "mixin(gen_expr())"; token = tokenize(user_input);
   assert(eval_const_expr(expr()) == 42);
+  ctfe_reset_test_state();
+}
+
+unittest {
+  ctfe_reset_test_state();
+  user_input = cast(char*) "int ctfe_flag() { if (__ctfe) return 100; return 1; }";
+  token = tokenize(user_input);
+  program();
+  int res = 0;
+  user_input = cast(char*) "ctfe_flag()"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 100);
+  user_input = cast(char*) "__ctfe ? 7 : 9"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 7);
   ctfe_reset_test_state();
 }

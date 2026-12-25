@@ -72,6 +72,12 @@ void infer_type(Node* node, Type* out_type) {
     return;
   }
   if (node.kind == NodeKind.NK_lvar) {
+    if (node.ident && node.ident.len == 6 && strncmp(node.ident.str, "__ctfe", 6) == 0) {
+      Type bt;
+      bt.name = "bool";
+      *out_type = bt;
+      return;
+    }
     if (has_local(node.ident) || is_global(node.ident)) {
       get_local_type(node.ident, out_type);
     } else {

@@ -427,6 +427,10 @@ bool infer_expr_type(Node* e, Type* out_t) {
     return true;
   }
   if (e.kind == NodeKind.NK_lvar) {
+    if (e.ident && e.ident.len == 6 && strncmp(e.ident.str, "__ctfe", 6) == 0) {
+      init_plain_type(out_t, "bool");
+      return true;
+    }
     if (find_parse_var(e.ident, out_t)) return true;
     Token this_tok;
     this_tok.str = cast(char*) "this";

@@ -3264,6 +3264,15 @@ int gen_gvar_decl(Node* node) {
 
 /// Emits QBE IR for `if (...) ... else ...` control flow.
 int gen_if(Node* node) {
+  if (node.cond && node.cond.kind == NodeKind.NK_lvar && node.cond.ident &&
+      node.cond.ident.len == 6 && strncmp(node.cond.ident.str, "__ctfe", 6) == 0) {
+    return node.else_ ? gen(node.else_) : 0;
+  }
+  if (node.cond && node.cond.kind == NodeKind.NK_logical_not && node.cond.lhs &&
+      node.cond.lhs.kind == NodeKind.NK_lvar && node.cond.lhs.ident &&
+      node.cond.lhs.ident.len == 6 && strncmp(node.cond.lhs.ident.str, "__ctfe", 6) == 0) {
+    return node.then ? gen(node.then) : 0;
+  }
   int cond = gen(node.cond);
   int label_id = next_reg();
   printf("  jnz %%t%d, @then%d, @else%d\n", cond, label_id, label_id);
@@ -3446,6 +3455,12 @@ int gen(Node* node) {
     return res;
   }
   if (node.kind == NodeKind.NK_lvar) {
+    if (node.ident && node.ident.len == 6 && strncmp(node.ident.str, "__ctfe", 6) == 0) {
+      int res = next_reg();
+      printf("  %%t%d =w copy 0\n", res);
+      set_reg_type(res, 'w');
+      return res;
+    }
     int addr = gen_addr(node);
     Type t;
     get_local_type(node.ident, &t);
