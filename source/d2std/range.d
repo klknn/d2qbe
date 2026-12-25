@@ -16,7 +16,7 @@ import d2std.typecons;
 import d2std.algorithm;
 
 // Phobos std.range.primitives: slice range operations
-unittest {
+@nogc nothrow unittest {
   int[4] buf;
   buf[0] = 10; buf[1] = 20; buf[2] = 30; buf[3] = 40;
   int[] s = buf[];
@@ -116,7 +116,7 @@ IotaResult!T iota(T)(T begin, T end, T step) {
 }
 
 // Phobos std.range.iota: 1-, 2-, 3-arg forms, slicing, foreach, full range traits
-unittest {
+@nogc nothrow unittest {
   static assert(isInputRange!(IotaResult!int));
   static assert(isForwardRange!(IotaResult!int));
   static assert(isBidirectionalRange!(IotaResult!int));
@@ -224,7 +224,7 @@ R drop(R)(R r, size_t n) if (isInputRange!R) {
 }
 
 // Phobos std.range: repeat (infinite), take, drop, capability propagation
-unittest {
+@nogc nothrow unittest {
   static assert(isInfinite!(RepeatResult!int));
   static assert(isRandomAccessRange!(RepeatResult!int));
   static assert(!hasLength!(RepeatResult!int));
@@ -274,7 +274,7 @@ RetroResult!R retro(R)(R r) if (isBidirectionalRange!R) {
 }
 
 // Phobos std.range.retro: bidirectional, random-access propagation, constraint check
-unittest {
+@nogc nothrow unittest {
   static assert(isBidirectionalRange!(RetroResult!(IotaResult!int)));
   static assert(isRandomAccessRange!(RetroResult!(IotaResult!int)));
   static assert(hasLength!(RetroResult!(IotaResult!int)));
@@ -321,7 +321,7 @@ StrideResult!R stride(R)(R r, size_t n) if (isInputRange!R) {
 }
 
 // Phobos std.range.stride
-unittest {
+@nogc nothrow unittest {
   static assert(isForwardRange!(StrideResult!(IotaResult!int)));
   int s = 0;
   foreach (x; iota(10).stride(3)) {
@@ -384,7 +384,7 @@ ChainResult!(R1, R2) chain(R1, R2)(R1 a, R2 b) if (isInputRange!R1 && isInputRan
 }
 
 // Phobos std.range.chain (forward + bidirectional + length propagation)
-unittest {
+@nogc nothrow unittest {
   alias Ch = ChainResult!(IotaResult!int, IotaResult!int);
   static assert(isBidirectionalRange!Ch);
   static assert(hasLength!Ch);
@@ -483,7 +483,7 @@ EnumerateResult!R enumerate(R)(R r, size_t start = 0) if (isInputRange!R) {
 }
 
 // Phobos std.range: zip and enumerate
-unittest {
+@nogc nothrow unittest {
   int dot = 0;
   auto z = zip(iota(1, 4), iota(10, 15));
   assert(z.length == 3);
@@ -505,7 +505,7 @@ unittest {
 }
 
 // Phobos cross-module integration: generic d2std.algorithm over d2std.range lazy pipelines
-unittest {
+@nogc nothrow unittest {
   // 2^2 + 4^2 + 6^2 = 4 + 16 + 36 = 56
   auto ans = iota(1, 11)
     .filter!((int x) => (x % 2) == 0)

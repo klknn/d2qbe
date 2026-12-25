@@ -97,7 +97,7 @@ struct Array(T) {
 }
 
 // Phobos std.container.array.Array: insertBack, ~=, removeBack, indexing, slicing
-unittest {
+@nogc nothrow unittest {
   Array!int a;
   assert(a.empty());
   assert(a.length() == 0);
@@ -127,7 +127,7 @@ unittest {
 }
 
 // Array growth across reallocations
-unittest {
+@nogc nothrow unittest {
   Array!int big;
   foreach (i; 0 .. 40) {
     big ~= i * 2;
@@ -171,7 +171,7 @@ struct HashMap(K, V) {
   size_t length() const { return _len; }
   bool empty() const { return _len == 0; }
 
-  void _rehash(size_t newCap) {
+  @nogc nothrow void _rehash(size_t newCap) {
     _HMEntry!(K, V)* oldEntries = _entries;
     size_t oldCap = _cap;
 
@@ -194,7 +194,7 @@ struct HashMap(K, V) {
   }
 
   static if (is(V == void)) {
-    void insert(K key) {
+    @nogc nothrow void insert(K key) {
       if (_cap == 0) {
         this._rehash(16);
       } else if ((_used + 1) * 10 >= _cap * 7) {
@@ -235,7 +235,7 @@ struct HashMap(K, V) {
       }
     }
   } else {
-    void insert(K key, V val) {
+    @nogc nothrow void insert(K key, V val) {
       if (_cap == 0) {
         this._rehash(16);
       } else if ((_used + 1) * 10 >= _cap * 7) {
@@ -326,7 +326,7 @@ struct HashMap(K, V) {
 }
 
 // HashMap with integer keys: insert, opIndexAssign, get, ptr, remove, rehash
-unittest {
+@nogc nothrow unittest {
   HashMap!(int, int) m;
   assert(m.empty());
   m.insert(10, 100);
@@ -356,7 +356,7 @@ unittest {
 }
 
 // HashMap with string keys (symbol table use case)
-unittest {
+@nogc nothrow unittest {
   HashMap!(string, int) syms;
   syms["foo"] = 1;
   syms["bar"] = 2;
@@ -413,7 +413,7 @@ struct HashSet(T) {
 }
 
 // HashSet with integer and string elements: insert, ~=, contains, remove, clear
-unittest {
+@nogc nothrow unittest {
   static assert(_HMEntry!(ubyte, void).sizeof == 2);
   HashSet!int s;
   assert(s.empty());

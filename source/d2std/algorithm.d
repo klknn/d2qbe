@@ -33,7 +33,7 @@ T clamp(T)(T val, T lower, T upper) {
 }
 
 // Phobos std.algorithm.comparison: min, max, clamp
-unittest {
+@nogc nothrow unittest {
   assert(min(3, 7) == 3);
   assert(min(7, 3) == 3);
   assert(max(3, 7) == 7);
@@ -51,7 +51,7 @@ void swap(T)(ref T a, ref T b) {
 }
 
 // Phobos std.algorithm.mutation: swap
-unittest {
+@nogc nothrow unittest {
   int a = 1;
   int b = 2;
   swap(a, b);
@@ -165,28 +165,28 @@ version (unittest) {
     int* ptr;
     size_t len;
 
-    bool empty() const { return len == 0; }
-    ref int front() { return ptr[0]; }
-    void popFront() { ptr = ptr + 1; len = len - 1; }
-    ref int back() { return ptr[len - 1]; }
-    void popBack() { len = len - 1; }
-    _AlgBiRange save() { return this; }
+    @nogc nothrow bool empty() const { return len == 0; }
+    @nogc nothrow ref int front() { return ptr[0]; }
+    @nogc nothrow void popFront() { ptr = ptr + 1; len = len - 1; }
+    @nogc nothrow ref int back() { return ptr[len - 1]; }
+    @nogc nothrow void popBack() { len = len - 1; }
+    @nogc nothrow _AlgBiRange save() { return this; }
   }
 
   struct _AlgRARange {
     int* ptr;
     size_t len;
 
-    bool empty() const { return len == 0; }
-    ref int front() { return ptr[0]; }
-    void popFront() { ptr = ptr + 1; len = len - 1; }
-    ref int back() { return ptr[len - 1]; }
-    void popBack() { len = len - 1; }
-    _AlgRARange save() { return this; }
-    size_t length() const { return len; }
-    ref int opIndex(size_t i) { return ptr[i]; }
-    size_t opDollar() const { return len; }
-    _AlgRARange opSlice(size_t a, size_t b) {
+    @nogc nothrow bool empty() const { return len == 0; }
+    @nogc nothrow ref int front() { return ptr[0]; }
+    @nogc nothrow void popFront() { ptr = ptr + 1; len = len - 1; }
+    @nogc nothrow ref int back() { return ptr[len - 1]; }
+    @nogc nothrow void popBack() { len = len - 1; }
+    @nogc nothrow _AlgRARange save() { return this; }
+    @nogc nothrow size_t length() const { return len; }
+    @nogc nothrow ref int opIndex(size_t i) { return ptr[i]; }
+    @nogc nothrow size_t opDollar() const { return len; }
+    @nogc nothrow _AlgRARange opSlice(size_t a, size_t b) {
       _AlgRARange res;
       res.ptr = ptr + a;
       res.len = b - a;
@@ -198,26 +198,26 @@ version (unittest) {
     int cur;
     int end;
 
-    bool empty() const { return cur >= end; }
-    int front() const { return cur; }
-    void popFront() { cur = cur + 1; }
-    int back() const { return end - 1; }
-    void popBack() { end = end - 1; }
-    _AlgReadOnlyRange save() const { return this; }
+    @nogc nothrow bool empty() const { return cur >= end; }
+    @nogc nothrow int front() const { return cur; }
+    @nogc nothrow void popFront() { cur = cur + 1; }
+    @nogc nothrow int back() const { return end - 1; }
+    @nogc nothrow void popBack() { end = end - 1; }
+    @nogc nothrow _AlgReadOnlyRange save() const { return this; }
   }
 
   struct _AlgInfRange {
     int val;
     enum bool empty = false;
-    int front() const { return val; }
-    void popFront() {}
-    _AlgInfRange save() const { return this; }
-    int opIndex(size_t i) const { return val; }
+    @nogc nothrow int front() const { return val; }
+    @nogc nothrow void popFront() {}
+    @nogc nothrow _AlgInfRange save() const { return this; }
+    @nogc nothrow int opIndex(size_t i) const { return val; }
   }
 }
 
 // Phobos std.range.primitives: range traits verification
-unittest {
+@nogc nothrow unittest {
   static assert(isInputRange!(int[]));
   static assert(isForwardRange!(int[]));
   static assert(isBidirectionalRange!(int[]));
@@ -286,7 +286,7 @@ template equal(alias pred) {
 }
 
 // Phobos std.algorithm.comparison: equal (slices, custom ranges, custom predicate)
-unittest {
+@nogc nothrow unittest {
   int[3] a;
   a[0] = 1; a[1] = 2; a[2] = 3;
   int[3] b;
@@ -332,7 +332,7 @@ bool endsWith(R1, R2)(R1 haystack, R2 needle) if (isBidirectionalRange!R1 && isB
 }
 
 // Phobos std.algorithm.searching: startsWith, endsWith (slices + generic ranges)
-unittest {
+@nogc nothrow unittest {
   assert(startsWith("hello world", "hello"));
   assert(!startsWith("hello", "hello world"));
   assert(startsWith("abc", ""));
@@ -377,7 +377,7 @@ R find(R, E)(R haystack, E needle) if (isInputRange!R) {
 }
 
 // Phobos std.algorithm.searching: countUntil, canFind, find (slices + generic ranges)
-unittest {
+@nogc nothrow unittest {
   int[5] arr;
   arr[0] = 1; arr[1] = 2; arr[2] = 3; arr[3] = 4; arr[4] = 5;
   assert(countUntil(arr[], 3) == 2);
@@ -431,7 +431,7 @@ template count(alias pred) {
 }
 
 // Phobos std.algorithm.searching: any, all, count (slices + generic ranges)
-unittest {
+@nogc nothrow unittest {
   int[5] arr;
   arr[0] = 1; arr[1] = 2; arr[2] = 3; arr[3] = 4; arr[4] = 5;
   assert(any!((int x) => x > 4)(arr[]));
@@ -472,7 +472,7 @@ void reverse(Range)(Range r) if (isBidirectionalRange!Range && hasSwappableEleme
 }
 
 // Phobos std.algorithm.mutation: reverse (slices, non-RA bidirectional ranges, constraint rejection)
-unittest {
+@nogc nothrow unittest {
   int[5] arr;
   arr[0] = 1; arr[1] = 2; arr[2] = 3; arr[3] = 4; arr[4] = 5;
   reverse(arr[]);
@@ -612,7 +612,7 @@ void sort(Range)(Range r)
 }
 
 // Phobos std.algorithm.sorting: sort (slices, custom RA ranges, custom predicate, constraints)
-unittest {
+@nogc nothrow unittest {
   int[6] arr;
   arr[0] = 5; arr[1] = 2; arr[2] = 8; arr[3] = 1; arr[4] = 9; arr[5] = 3;
   sort(arr[]);

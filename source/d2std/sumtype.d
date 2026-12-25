@@ -89,8 +89,8 @@ version (unittest) {
   struct _SumTestPt {
     int x;
     int y;
-    this(int a, int b) { x = a; y = b; }
-    bool opEquals(_SumTestPt rhs) { return x == rhs.x && y == rhs.y; }
+    @nogc nothrow this(int a, int b) { x = a; y = b; }
+    @nogc nothrow bool opEquals(_SumTestPt rhs) { return x == rhs.x && y == rhs.y; }
   }
 
   struct _ContainsSumType {
@@ -110,7 +110,7 @@ version (unittest) {
 }
 
 // Phobos std.sumtype: Construction, Assignment, Self-assignment
-unittest {
+@nogc nothrow unittest {
   alias MySum = SumType!(int, double);
   MySum x = MySum(42);
   MySum y = MySum(3.14);
@@ -122,7 +122,7 @@ unittest {
 }
 
 // Phobos std.sumtype: Equality
-unittest {
+@nogc nothrow unittest {
   alias MySum = SumType!(int, double);
   assert(MySum(123) == MySum(123));
   assert(MySum(123) != MySum(456));
@@ -131,7 +131,7 @@ unittest {
 }
 
 // Phobos std.sumtype: match returning int, double, struct (paren-less UFCS & free call)
-unittest {
+@nogc nothrow unittest {
   alias S3 = SumType!(int, double, _SumTestPt);
   S3 s_int = S3(21);
   S3 s_dbl = S3(6.5);
@@ -151,7 +151,7 @@ unittest {
 }
 
 // Phobos std.sumtype: match returning void and wildcard handlers
-unittest {
+@nogc nothrow unittest {
   alias S3 = SumType!(int, double, _SumTestPt);
   S3 s_int = S3(21);
   S3 s_pt = S3(_SumTestPt(10, 32));
@@ -167,7 +167,7 @@ unittest {
 }
 
 // Phobos std.sumtype: 2-argument multiple-dispatch match
-unittest {
+@nogc nothrow unittest {
   alias S3 = SumType!(int, double, _SumTestPt);
   S3 s_int = S3(21);
   S3 s_dbl = S3(6.5);
@@ -180,7 +180,7 @@ template isSumType(T) {
 }
 
 // Phobos std.sumtype: isSumType
-unittest {
+@nogc nothrow unittest {
   static assert(isSumType!(SumType!int));
   static assert(isSumType!(SumType!(int, double, _SumTestPt)));
   static assert(!isSumType!int);
@@ -198,7 +198,7 @@ template canMatch(alias handler, Ts...) {
 }
 
 // Phobos std.sumtype: canMatch
-unittest {
+@nogc nothrow unittest {
   static assert(canMatch!((int i) => i * 2, int));
   static assert(!canMatch!((int i) => i * 2, _SumTestPt));
   static assert(canMatch!(_sum_eq, int, double));
@@ -216,7 +216,7 @@ template has(T) {
 }
 
 // Phobos std.sumtype: has (basic usage)
-unittest {
+@nogc nothrow unittest {
   string hello = "hello";
   SumType!(string, double) example = SumType!(string, double)(hello);
   assert(example.has!string);
@@ -239,7 +239,7 @@ template get(T) {
 }
 
 // Phobos std.sumtype: get (basic usage)
-unittest {
+@nogc nothrow unittest {
   string hello = "hello";
   SumType!(string, double) example1 = SumType!(string, double)(hello);
   SumType!(string, double) example2 = SumType!(string, double)(3.14);

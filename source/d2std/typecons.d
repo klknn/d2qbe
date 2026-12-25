@@ -51,13 +51,13 @@ version (unittest) {
   struct _TupleTestPt {
     int x;
     int y;
-    this(int a, int b) { x = a; y = b; }
-    bool opEquals(_TupleTestPt rhs) { return x == rhs.x && y == rhs.y; }
+    @nogc nothrow this(int a, int b) { x = a; y = b; }
+    @nogc nothrow bool opEquals(_TupleTestPt rhs) { return x == rhs.x && y == rhs.y; }
   }
 }
 
 // Phobos std.typecons: isTuple
-unittest {
+@nogc nothrow unittest {
   static assert(isTuple!(Tuple!int));
   static assert(isTuple!(Tuple!(int, double, string)));
   static assert(isTuple!(Tuple!(int, Tuple!double, string)));
@@ -66,7 +66,7 @@ unittest {
 }
 
 // Phobos std.typecons: Tuple indexing and mutation
-unittest {
+@nogc nothrow unittest {
   Tuple!(int, int) point;
   point[0] = 5;
   point[1] = 6;
@@ -78,7 +78,7 @@ unittest {
 }
 
 // Phobos std.typecons: Tuple equality and lexicographic opCmp
-unittest {
+@nogc nothrow unittest {
   Tuple!(int, double) t1 = Tuple!(int, double)(10, 3.5);
   Tuple!(int, double) t2 = Tuple!(int, double)(10, 3.5);
   Tuple!(int, double) t3 = Tuple!(int, double)(20, 3.5);
@@ -96,7 +96,7 @@ Tuple!T tuple(T...)(T args) {
 }
 
 // Phobos std.typecons: tuple factory & concatenation (~)
-unittest {
+@nogc nothrow unittest {
   auto t = tuple(1, 2.5) ~ tuple(3, 4);
   static assert(t.length == 4);
   assert(t[0] == 1 && t[1] == 2.5 && t[2] == 3 && t[3] == 4);
@@ -150,7 +150,7 @@ struct Nullable(T) {
 }
 
 // Phobos std.typecons: Nullable default state, get, opAssign, nullify, opEquals
-unittest {
+@nogc nothrow unittest {
   Nullable!int n_empty;
   assert(n_empty.isNull());
   assert(n_empty.get(99) == 99);
@@ -170,7 +170,7 @@ Nullable!T nullable(T)(T v) {
 }
 
 // Phobos std.typecons: nullable factory
-unittest {
+@nogc nothrow unittest {
   auto n = nullable(42);
   assert(!n.isNull() && n.get() == 42);
 }

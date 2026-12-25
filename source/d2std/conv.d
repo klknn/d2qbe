@@ -8,12 +8,12 @@
  */
 module d2std.conv;
 
-string _conv_uint_to_str(long n) {
+string _conv_uint_to_str()(long n) {
   if (n < 10) return "0123456789"[cast(int) n .. cast(int) n + 1];
   return _conv_uint_to_str(n / 10) ~ "0123456789"[cast(int)(n % 10) .. cast(int)(n % 10) + 1];
 }
 
-long _conv_parse_long(ref const(char)[] s) {
+long _conv_parse_long(ref const(char)[] s) @nogc nothrow {
   size_t i = 0;
   bool neg = false;
   if (i < s.length && s[i] == '-') {
@@ -58,7 +58,7 @@ template to(Target) {
 }
 
 // Phobos std.conv: to!string (CTFE integer/bool)
-unittest {
+@nogc nothrow unittest {
   static assert(to!string(0) == "0");
   static assert(to!string(42) == "42");
   static assert(to!string(-123) == "-123");
@@ -69,7 +69,7 @@ unittest {
 }
 
 // Phobos std.conv: to!int / to!long from string and numeric conversions
-unittest {
+@nogc nothrow unittest {
   const(char)[] s1 = "42";
   const(char)[] s2 = "-1234";
   const(char)[] s3 = "+99";
@@ -89,7 +89,7 @@ template parse(Target) {
 }
 
 // Phobos std.conv: parse!int / parse!long advancing slice
-unittest {
+@nogc nothrow unittest {
   const(char)[] s = "123abc";
   int n = parse!int(s);
   assert(n == 123);
