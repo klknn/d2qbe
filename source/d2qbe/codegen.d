@@ -210,6 +210,19 @@ int gen_binop(Node* node, const char* binop) {
 
 /// Returns a QBE register holding the address of a `{len, ptr}` D slice value.
 int gen_slice_addr(Node* node) {
+  if (node.kind == NodeKind.NK_num && node.val == 0) {
+    char at = qbe_address_type();
+    int psz = target_pointer_size();
+    int s = next_reg();
+    printf("  %%t%d =%c alloc%d %d\n", s, at, psz, psz * 2);
+    set_reg_type(s, at);
+    printf("  store%c 0, %%t%d\n", at, s);
+    int sp = next_reg();
+    printf("  %%t%d =%c add %%t%d, %d\n", sp, at, s, psz);
+    set_reg_type(sp, at);
+    printf("  store%c 0, %%t%d\n", at, sp);
+    return s;
+  }
   if (node.kind == NodeKind.NK_str_literal) {
     return emit_str_literal_slice(node);
   }
@@ -882,11 +895,11 @@ int gen_addr_dot(Node* node) {
   Type lt;
   get_expr_type(node.lhs, &lt);
   if (lt.is_slice) {
-    int struct_addr = gen_addr(node.lhs);
+    int struct_addr = gen_slice_addr(node.lhs);
     if (node.ident.len == 6 && strncmp(node.ident.str, "length", 6) == 0) return struct_addr;
     if (node.ident.len == 3 && strncmp(node.ident.str, "ptr", 3) == 0) {
       int res = next_reg();
-      printf("  %%t%d =%c add %%t%d, 8\n", res, qbe_address_type(), struct_addr);
+      printf("  %%t%d =%c add %%t%d, %d\n", res, qbe_address_type(), struct_addr, target_pointer_size());
       set_reg_type(res, qbe_address_type());
       return res;
     }
@@ -2533,10 +2546,12 @@ int gen_return(Node* node) {
                            !current_fn.return_type.is_slice && current_fn.return_type.name != null &&
                            find_struct(current_fn.return_type.name) != null;
       int lhs = 0;
+      bool is_this_ret = ret_expr.kind == NodeKind.NK_lvar && ret_expr.ident != null &&
+                         ret_expr.ident.len == 4 && strncmp(ret_expr.ident.str, "this", 4) == 0;
       if (current_fn.return_type.is_slice) {
         lhs = gen_slice_addr(ret_expr);
       } else if (current_fn.return_type.is_ref ||
-                 (is_struct_ret && ret_expr.kind != NodeKind.NK_funcall && ret_expr.kind != NodeKind.NK_ternary)) {
+                 (is_struct_ret && !is_this_ret && ret_expr.kind != NodeKind.NK_funcall && ret_expr.kind != NodeKind.NK_ternary)) {
         lhs = gen_addr(ret_expr);
       } else {
         lhs = gen(ret_expr);
@@ -3445,8 +3460,13 @@ int gen(Node* node) {
   }
   if (node.kind == NodeKind.NK_num) {
     int res = next_reg();
-    printf("  %%t%d =w copy %d\n", res, node.val);
-    set_reg_type(res, 'w');
+    if (node.is_long) {
+      printf("  %%t%d =l copy %lld\n", res, cast(long) node.uval);
+      set_reg_type(res, 'l');
+    } else {
+      printf("  %%t%d =w copy %d\n", res, node.val);
+      set_reg_type(res, 'w');
+    }
     return res;
   }
   if (node.kind == NodeKind.NK_float_num) {

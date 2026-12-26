@@ -26,6 +26,11 @@ void infer_type(Node* node, Type* out_type) {
     *out_type = t;
     return;
   }
+  if (node.kind == NodeKind.NK_num) {
+    if (node.type.name != null) *out_type = node.type;
+    else *out_type = t;
+    return;
+  }
   if (node.kind == NodeKind.NK_addr) {
     FunctionSymbol* md_fs = find_member_delegate_fn(node);
     if (md_fs) {

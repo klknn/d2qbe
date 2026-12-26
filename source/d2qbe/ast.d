@@ -224,7 +224,7 @@ struct TemplateArg {
 }
 
 enum MAX_SEQ_ITEMS = 16;
-enum MAX_TYPE_SEQS = 256;
+enum MAX_TYPE_SEQS = 1024;
 
 struct TypeSeq {
   const(char)* name;
@@ -939,6 +939,8 @@ struct Node {
   NodeKind kind;
   Node* lhs; Node* rhs;
   int val;
+  ulong uval;
+  bool is_long;
   const(Token)* ident;
 
   Node* begin; Node* advance;

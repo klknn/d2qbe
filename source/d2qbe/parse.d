@@ -144,6 +144,15 @@ void parse_alias() {
   parse_type(&target_type);
   expect(";");
 
+  if (target_type.ptr_depth == 0 && target_type.array_dims == 0 && !target_type.is_slice &&
+      target_type.qualifiers == 0 && target_type.name != null) {
+    TypeSeq* tseq = find_type_seq(target_type.name);
+    if (tseq) {
+      if (tseq.has_arg_items) register_arg_seq(alias_name, &tseq.arg_items[0], tseq.count);
+      else register_type_seq(alias_name, &tseq.items[0], tseq.count);
+      return;
+    }
+  }
   set_alias(alias_name, &target_type);
 }
 
@@ -230,13 +239,53 @@ void parse_type(Type* out_type) {
 
       TypeSeq* seq = find_type_seq(name);
       if (seq && consume("[")) {
-        int sidx = eval_const_expr(expr());
-        expect("]");
-        if (sidx < 0 || sidx >= seq.count) {
-          error_at(token.str, "type sequence index out of bounds");
+        int sidx = 0;
+        if (consume("$")) {
+          sidx = seq.count;
+          if (consume("-")) sidx -= eval_const_expr(expr());
+          else if (consume("+")) sidx += eval_const_expr(expr());
+        } else {
+          sidx = eval_const_expr(expr());
         }
-        t = seq.items[sidx];
-        t.qualifiers |= outer_quals;
+        if (consume("..")) {
+          int eidx = 0;
+          if (consume("$")) {
+            eidx = seq.count;
+            if (consume("-")) eidx -= eval_const_expr(expr());
+            else if (consume("+")) eidx += eval_const_expr(expr());
+          } else {
+            eidx = eval_const_expr(expr());
+          }
+          expect("]");
+          if (sidx < 0 || eidx < sidx || eidx > seq.count) {
+            error_at(token.str, "type sequence slice out of bounds");
+          }
+          char* slice_name = make_unique_name("__seq_slice");
+          int scnt = eidx - sidx;
+          if (seq.has_arg_items) {
+            TemplateArg[MAX_SEQ_ITEMS] sargs;
+            for (int si = 0; si < scnt; si++) sargs[si] = seq.arg_items[sidx + si];
+            register_arg_seq(slice_name, &sargs[0], scnt);
+          } else {
+            Type[MAX_SEQ_ITEMS] sitems;
+            for (int si = 0; si < scnt; si++) sitems[si] = seq.items[sidx + si];
+            register_type_seq(slice_name, &sitems[0], scnt);
+          }
+          t.name = slice_name;
+          t.ptr_depth = 0;
+          t.array_dims = 0;
+          t.is_slice = false;
+          t.fn_type_id = 0;
+          t.qualifiers = outer_quals;
+          t.elem_qualifiers = 0;
+        } else {
+          expect("]");
+          if (sidx < 0 || sidx >= seq.count) {
+            error_at(token.str, "type sequence index out of bounds");
+          }
+          t = seq.items[sidx];
+          t.qualifiers |= outer_quals;
+        }
       } else {
         TypeAlias* al = find_alias(name);
         if (al) {
@@ -1936,7 +1985,13 @@ Node* primary() {
     if (tok) {
       node = parse_ident_primary(tok);
     } else {
+      Token* ntok = token;
       node = new_node_num(expect_number());
+      node.uval = ntok.uval;
+      node.is_long = ntok.is_long;
+      if (ntok.is_long && ntok.is_unsigned) node.type.name = "ulong";
+      else if (ntok.is_long) node.type.name = "long";
+      else if (ntok.is_unsigned) node.type.name = "uint";
     }
   }
   return parse_postfix(node);

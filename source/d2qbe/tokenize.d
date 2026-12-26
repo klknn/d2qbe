@@ -23,6 +23,9 @@ struct Token {
   TokenKind kind;
   Token* next;
   int val;
+  ulong uval;
+  bool is_long;
+  bool is_unsigned;
   char* str;
   int len;
 
@@ -79,6 +82,9 @@ struct TokenBuf {
     t.str = cast(char*) src.str;
     t.len = src.len;
     t.val = src.val;
+    t.uval = src.uval;
+    t.is_long = src.is_long;
+    t.is_unsigned = src.is_unsigned;
     this.push(t);
   }
 
@@ -426,7 +432,45 @@ Token* tokenize(char* p) {
         continue;
       }
       cur = new_token(TokenKind.TK_num, cur, p, 0);
-      cur.val = cast(int) strtol(p, &p, 10);
+      ulong v = 0;
+      if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+        while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F') || *p == '_') {
+          if (*p != '_') {
+            ulong d = (*p >= '0' && *p <= '9') ? (*p - '0') : ((*p >= 'a' && *p <= 'f') ? (*p - 'a' + 10) : (*p - 'A' + 10));
+            v = (v << 4) | d;
+          }
+          p++;
+        }
+      } else if (*p == '0' && (p[1] == 'b' || p[1] == 'B')) {
+        p += 2;
+        while (*p == '0' || *p == '1' || *p == '_') {
+          if (*p != '_') v = (v << 1) | cast(ulong)(*p - '0');
+          p++;
+        }
+      } else {
+        while ((*p >= '0' && *p <= '9') || *p == '_') {
+          if (*p != '_') v = v * 10 + cast(ulong)(*p - '0');
+          p++;
+        }
+      }
+      bool is_u = false;
+      bool is_l = false;
+      while (*p == 'u' || *p == 'U' || *p == 'L') {
+        if (*p == 'u' || *p == 'U') is_u = true;
+        if (*p == 'L') is_l = true;
+        p++;
+      }
+      if (v > 0x7fffffffUL && !is_u && !is_l) {
+        if (v <= 0xffffffffUL) is_u = true;
+        else is_l = true;
+      } else if (v > 0xffffffffUL) {
+        is_l = true;
+      }
+      cur.val = cast(int) v;
+      cur.uval = v;
+      cur.is_long = is_l;
+      cur.is_unsigned = is_u;
       cur.len = cast(int)(p - cur.str);
       continue;
     }
