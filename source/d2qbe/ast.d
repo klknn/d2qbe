@@ -511,6 +511,7 @@ struct FunctionSymbol {
   bool is_const;
   bool is_immutable;
   bool is_inout;
+  bool is_ctfe_only;
   int num_params;
   int min_params;
   Type return_type;
@@ -538,6 +539,7 @@ void register_function(const(char)* name, const(char)* unmangled_name, bool is_e
   registered_functions[registered_functions_count].is_nothrow = false;
   registered_functions[registered_functions_count].is_pure = false;
   registered_functions[registered_functions_count].is_nogc = false;
+  registered_functions[registered_functions_count].is_ctfe_only = false;
   registered_functions[registered_functions_count].num_params = num_params;
   registered_functions[registered_functions_count].min_params = num_params;
   registered_functions[registered_functions_count].return_type = *return_type;
@@ -949,6 +951,7 @@ struct Node {
   Type return_type;
   Type[MAX_PARAM_SIZE] params_types;
   bool is_decl_only;
+  bool is_ctfe_only;
   bool is_variadic;
   bool is_extern_c;
   bool is_static;

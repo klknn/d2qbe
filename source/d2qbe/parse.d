@@ -21,6 +21,7 @@ int pending_uda_count = 0;
 bool pending_fn_nothrow = false;
 bool pending_fn_pure = false;
 bool pending_fn_nogc = false;
+bool pending_fn_ctfe_only = false;
 
 /// Attaches any pending UDAs to `sym_name` and clears the pending buffer.
 void flush_pending_udas(const(char)* sym_name) {
@@ -37,7 +38,8 @@ bool is_builtin_at_attr(Token* tok) {
          (tok.len == 4 && strncmp(tok.str, "safe", 4) == 0) ||
          (tok.len == 7 && strncmp(tok.str, "trusted", 7) == 0) ||
          (tok.len == 6 && strncmp(tok.str, "system", 6) == 0) ||
-         (tok.len == 8 && strncmp(tok.str, "property", 8) == 0);
+         (tok.len == 8 && strncmp(tok.str, "property", 8) == 0) ||
+         (tok.len == 6 && strncmp(tok.str, "__ctfe", 6) == 0);
 }
 
 /// Consumes leading `@("...")` or `@Ident` UDAs into `pending_udas`.
@@ -4246,12 +4248,14 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
   bool fn_nothrow = pending_fn_nothrow;
   bool fn_pure = pending_fn_pure;
   bool fn_nogc = pending_fn_nogc;
+  bool fn_ctfe_only = pending_fn_ctfe_only;
   bool fn_const = false;
   bool fn_immutable = false;
   bool fn_inout = false;
   pending_fn_nothrow = false;
   pending_fn_pure = false;
   pending_fn_nogc = false;
+  pending_fn_ctfe_only = false;
   while (true) {
     if (consume("nothrow")) { fn_nothrow = true; }
     else if (consume("pure")) { fn_pure = true; }
@@ -4262,11 +4266,16 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
       expect("@");
       consume_ident();
       fn_nogc = true;
+    } else if (is_token("@") && token.next && token.next.len == 6 && strncmp(token.next.str, "__ctfe", 6) == 0) {
+      expect("@");
+      consume_ident();
+      fn_ctfe_only = true;
     } else if (consume_attr() || consume_type_qualifier()) {
     } else {
       break;
     }
   }
+  node.is_ctfe_only = fn_ctfe_only;
   int this_q = 0;
   if (fn_const) this_q |= QUAL_CONST;
   if (fn_immutable) this_q |= QUAL_IMMUTABLE;
@@ -4282,6 +4291,7 @@ Node* parse_function(Type* ret_type, Token* func_name, const(char)* struct_name,
     fs_reg.is_const = fn_const;
     fs_reg.is_immutable = fn_immutable;
     fs_reg.is_inout = fn_inout;
+    fs_reg.is_ctfe_only = fn_ctfe_only;
     if (this_q != 0 && struct_name != null && i > 0) {
       fs_reg.params_types[0].elem_qualifiers |= this_q;
     }
@@ -4409,6 +4419,7 @@ void parse_top_level() {
   pending_fn_nothrow = false;
   pending_fn_pure = false;
   pending_fn_nogc = false;
+  pending_fn_ctfe_only = false;
   while (true) {
     consume_leading_udas();
     if (consume("nothrow")) { pending_fn_nothrow = true; }
@@ -4417,6 +4428,10 @@ void parse_top_level() {
       expect("@");
       consume_ident();
       pending_fn_nogc = true;
+    } else if (is_token("@") && token.next && token.next.len == 6 && strncmp(token.next.str, "__ctfe", 6) == 0) {
+      expect("@");
+      consume_ident();
+      pending_fn_ctfe_only = true;
     } else if (consume_attr()) {
     } else {
       break;
@@ -4544,6 +4559,10 @@ void parse_top_level() {
       expect("@");
       consume_ident();
       pending_fn_nogc = true;
+    } else if (is_token("@") && token.next && token.next.len == 6 && strncmp(token.next.str, "__ctfe", 6) == 0) {
+      expect("@");
+      consume_ident();
+      pending_fn_ctfe_only = true;
     } else if (consume_attr()) {
       // Ignore function/declaration attributes
     } else {

@@ -114,6 +114,7 @@ int collect_fn_attr_names(const(char)* fn_name, const(char)** out_names, int max
   if (fs.is_pure && count < max_names) out_names[count++] = "pure";
   if (fs.is_nothrow && count < max_names) out_names[count++] = "nothrow";
   if (fs.is_nogc && count < max_names) out_names[count++] = "@nogc";
+  if (fs.is_ctfe_only && count < max_names) out_names[count++] = "@__ctfe";
   return count;
 }
 

@@ -1879,6 +1879,12 @@ int gen_funcall_impl(Node* node, bool deref_ref_ret) {
     candidate_fs = resolve_overload_by_nodes(name, &node.args, num_args);
   }
 
+  if (candidate_fs && candidate_fs.is_ctfe_only) {
+    char[256] ebuf;
+    snprintf(&ebuf[0], 256, "cannot call @__ctfe function '%s' at runtime", candidate_fs.unmangled_name);
+    error(&ebuf[0]);
+  }
+
   n_arg = start_arg_idx;
   int user_arg_idx = 0;
   for (NodeList* args = &node.args; args.value; args = args.next) {
@@ -2756,7 +2762,7 @@ int gen_block(Node* node) {
 
 /// Emits a complete QBE `function` definition, parameter prologue, local stack allocations, and epilogue.
 int gen_defun(Node* node) {
-    if (node.is_decl_only) {
+    if (node.is_decl_only || node.is_ctfe_only) {
       return 0;
     }
     current_fn = node;

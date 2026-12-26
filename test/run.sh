@@ -144,6 +144,37 @@ assert_v2 0 "$(cat test/opapply_test.d)"
 assert_v2 0 "$(cat test/ufcs_test.d)"
 assert_v2 0 "$(cat test/range_foreach_test.d)"
 
+# DMD 2.114 @__ctfe attribute: CTFE-only, zero runtime codegen, runtime call rejected
+assert_v2 0 '
+@__ctfe int ctfe_mul3(int x) { return x * 3; }
+int ctfe_add7(int x) @__ctfe { return x + 7; }
+@__ctfe string ctfe_expr() { return "6" ~ " * " ~ "7"; }
+enum int V1 = ctfe_mul3(14);
+enum int V2 = ctfe_add7(35);
+static assert(V1 == 42 && V2 == 42);
+int dual_mode(int x) {
+  if (__ctfe) return ctfe_mul3(x);
+  return x + 1;
+}
+static assert(dual_mode(10) == 30);
+extern(C) int main() {
+  assert(V1 == 42 && V2 == 42);
+  assert(mixin(ctfe_expr()) == 42);
+  assert(dual_mode(10) == 11);
+  assert(!__ctfe);
+  return 0;
+}
+'
+# Verify @__ctfe functions emit no QBE IR and reject runtime calls
+if $D2QBE '@__ctfe int dead_ctfe(int x) { return x; } extern(C) int main() { return 0; }' | grep -q "^export function.*dead_ctfe"; then
+  echo "FAIL: @__ctfe function emitted runtime QBE IR!"
+  exit 1
+fi
+if $D2QBE '@__ctfe int dead_ctfe(int x) { return x; } extern(C) int main() { return dead_ctfe(1); }' > /dev/null 2>&1; then
+  echo "FAIL: runtime call to @__ctfe function should fail!"
+  exit 1
+fi
+
 # Phase 9.5: UFCS range primitives (d2qbe extension over plain structs)
 assert_v2 0 '
 struct PlainRange { int cur; int end; }

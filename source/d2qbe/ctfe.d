@@ -1173,7 +1173,7 @@ unittest {
 
 unittest {
   ctfe_reset_test_state();
-  user_input = cast(char*) "int ctfe_flag() { if (__ctfe) return 100; return 1; }";
+  user_input = cast(char*) "int ctfe_flag() { if (__ctfe) return 100; return 1; } @__ctfe int ctfe_only_lead(int x) { return x * 3; } int ctfe_only_trail(int x) @__ctfe { return x + 7; }";
   token = tokenize(user_input);
   program();
   int res = 0;
@@ -1181,5 +1181,13 @@ unittest {
   assert(ctfe_try_eval(expr(), &res) && res == 100);
   user_input = cast(char*) "__ctfe ? 7 : 9"; token = tokenize(user_input);
   assert(ctfe_try_eval(expr(), &res) && res == 7);
+  user_input = cast(char*) "ctfe_only_lead(14)"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 42);
+  user_input = cast(char*) "ctfe_only_trail(35)"; token = tokenize(user_input);
+  assert(ctfe_try_eval(expr(), &res) && res == 42);
+  FunctionSymbol* fs1 = find_function("_D_ctfe_only_lead_i");
+  FunctionSymbol* fs2 = find_function("_D_ctfe_only_trail_i");
+  assert(fs1 != null && fs1.is_ctfe_only);
+  assert(fs2 != null && fs2.is_ctfe_only);
   ctfe_reset_test_state();
 }
